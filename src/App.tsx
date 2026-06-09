@@ -1,7 +1,7 @@
-import { ReactNode, useMemo, useState } from 'react';
-import { Archive, BookOpen, ChevronRight, Download, FileSearch, HeartPulse, RotateCcw, Search, Settings, X } from 'lucide-react';
-import { commitCustomChoiceStream, createLifeStream, getReport, getTimeline, parseCustomChoice, submitChoiceStream } from './api';
-import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, TimelineResponse } from './types';
+import { ReactNode, useEffect, useMemo, useState } from 'react';
+import { Archive, BookOpen, ChevronRight, Download, FileSearch, HeartPulse, LogOut, RotateCcw, Search, Settings, X } from 'lucide-react';
+import { commitCustomChoiceStream, createLifeStream, getLife, getMe, getReport, getTimeline, listMyLives, login, logout, parseCustomChoice, register, submitChoiceStream } from './api';
+import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, LifeSummary, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -148,6 +148,9 @@ function extractGenerationDraft(buffer: string): GenerationDraft {
 }
 
 function App() {
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [savedLives, setSavedLives] = useState<LifeSummary[]>([]);
+  const [authLoading, setAuthLoading] = useState(true);
   const [snapshot, setSnapshot] = useState<LifeSnapshot | null>(null);
   const [view, setView] = useState<View>('create');
   const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
@@ -156,6 +159,16 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState('');
   const [streamBuffer, setStreamBuffer] = useState('');
+
+  useEffect(() => {
+    getMe()
+      .then((result) => {
+        setUser(result.user);
+        return refreshLives();
+      })
+      .catch(() => setUser(null))
+      .finally(() => setAuthLoading(false));
+  }, []);
 
   function resetStream(status = '') {
     setStreamStatus(status);
@@ -167,6 +180,12 @@ function App() {
       onStatus: setStreamStatus,
       onChunk: (chunk: string) => setStreamBuffer((prev) => `${prev}${chunk}`)
     };
+  }
+
+  async function refreshLives() {
+    const lives = await listMyLives();
+    setSavedLives(lives);
+    return lives;
   }
 
   async function guarded<T>(action: () => Promise<T>): Promise<T | undefined> {
@@ -181,6 +200,41 @@ function App() {
     }
   }
 
+  async function onAuth(action: 'login' | 'register', username: string, password: string) {
+    const result = await guarded(() => action === 'login' ? login(username, password) : register(username, password));
+    if (result) {
+      setUser(result.user);
+      setSnapshot(null);
+      setTimeline(null);
+      setReport(null);
+      setView('create');
+      await refreshLives();
+    }
+  }
+
+  async function onLogout() {
+    await guarded(async () => {
+      await logout();
+      setUser(null);
+      setSavedLives([]);
+      setSnapshot(null);
+      setTimeline(null);
+      setReport(null);
+      setView('create');
+    });
+  }
+
+  async function onLoadLife(lifeId: string) {
+    const result = await guarded(() => getLife(lifeId));
+    if (result) {
+      setSnapshot(result);
+      setTimeline(null);
+      setReport(null);
+      setView(result.life.is_alive ? 'year' : 'death');
+      resetStream();
+    }
+  }
+
   async function onCreated(profile: LifeCreate) {
     const result = await guarded(() => createLifeStream(profile, streamHandlers()));
     if (result) {
@@ -189,6 +243,7 @@ function App() {
       setReport(null);
       setView('year');
       resetStream();
+      await refreshLives();
     }
   }
 
@@ -202,6 +257,7 @@ function App() {
       if (result.life.is_alive) setView('year');
       else setView('death');
       resetStream();
+      await refreshLives();
     }
   }
 
@@ -215,6 +271,7 @@ function App() {
       if (result.life.is_alive) setView('year');
       else setView('death');
       resetStream();
+      await refreshLives();
     }
   }
 
@@ -244,10 +301,10 @@ function App() {
         <div className="brand">
           <h1>AltLife</h1>
           <p>平行人生模拟器</p>
-          <span>每一次选择，都会杀死一些你。</span>
+          <span>{user ? `账户 ${user.username}` : '每一次选择，都会杀死一些你。'}</span>
         </div>
         <nav>
-          <NavButton number="01" active={view === 'create'} onClick={() => setView('create')}>创建人生</NavButton>
+          <NavButton number="01" active={view === 'create'} disabled={!user} onClick={() => setView('create')}>创建人生</NavButton>
           <NavButton number="02" active={view === 'year'} disabled={navDisabled} onClick={() => setView('year')}>年度选择</NavButton>
           <NavButton number="03" active={view === 'timeline'} disabled={navDisabled} onClick={openTimeline}>时间线</NavButton>
           <NavButton number="04" active={view === 'death'} disabled={!snapshot || snapshot.life.is_alive} onClick={() => setView('death')}>死亡结算</NavButton>
@@ -257,18 +314,21 @@ function App() {
           <Archive size={28} />
           <strong>ALT-LIFE DOSSIER</strong>
           <small>{snapshot ? snapshot.life.id.slice(0, 8).toUpperCase() : '未建档'}</small>
+          {user && <button onClick={onLogout} disabled={busy}><LogOut size={16} />退出账户</button>}
         </div>
       </aside>
 
       <section className="workspace">
         {error && <div className="error-banner">{error}</div>}
-        {view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} />}
-        {view === 'year' && snapshot?.current_turn && (
+        {authLoading && <EmptyState icon={<Archive />} text="正在读取账户档案" action="等待" onAction={() => undefined} />}
+        {!authLoading && !user && <AuthPanel busy={busy} onSubmit={onAuth} />}
+        {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} savedLives={savedLives} onLoadLife={onLoadLife} />}
+        {user && view === 'year' && snapshot?.current_turn && (
           <AnnualChoice turn={snapshot.current_turn} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} onChoice={onChoice} onParseCustom={(text) => parseCustomChoice(snapshot.life.id, text)} onCustomCommit={onCustomCommit} onTimeline={openTimeline} />
         )}
-        {view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
-        {view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
-        {view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
+        {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
+        {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
+        {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
       </section>
     </main>
   );
@@ -278,7 +338,27 @@ function NavButton({ number, active, disabled, onClick, children }: { number: st
   return <button className={active ? 'nav-item active' : 'nav-item'} disabled={disabled} onClick={onClick}><span>{number}</span>{children}</button>;
 }
 
-function CreateLife({ onSubmit, busy, streamStatus, streamBuffer }: { onSubmit: (profile: LifeCreate) => void; busy: boolean; streamStatus: string; streamBuffer: string }) {
+function AuthPanel({ busy, onSubmit }: { busy: boolean; onSubmit: (action: 'login' | 'register', username: string, password: string) => Promise<void> }) {
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+
+  return (
+    <Panel eyebrow="账户" title="档案库登录" subtitle="登录后继续你保存过的人生档案。">
+      <form className="auth-form" onSubmit={(event) => { event.preventDefault(); onSubmit(mode, username.trim(), password); }}>
+        <div className="auth-tabs" aria-label="账户操作">
+          <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>登录</button>
+          <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>注册</button>
+        </div>
+        <label>账户名<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" minLength={mode === 'register' ? 3 : 1} maxLength={32} required /></label>
+        <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={mode === 'register' ? 8 : 1} maxLength={128} required /></label>
+        <button className="primary" disabled={busy}>{busy ? '处理中...' : mode === 'login' ? '登录档案库' : '创建账户'}</button>
+      </form>
+    </Panel>
+  );
+}
+
+function CreateLife({ onSubmit, busy, streamStatus, streamBuffer, savedLives, onLoadLife }: { onSubmit: (profile: LifeCreate) => void; busy: boolean; streamStatus: string; streamBuffer: string; savedLives: LifeSummary[]; onLoadLife: (lifeId: string) => void }) {
   const [profile, setProfile] = useState<LifeCreate>(defaultProfile);
   function set<K extends keyof LifeCreate>(key: K, value: LifeCreate[K]) {
     setProfile((prev) => ({ ...prev, [key]: value }));
@@ -293,21 +373,43 @@ function CreateLife({ onSubmit, busy, streamStatus, streamBuffer }: { onSubmit: 
 
   return (
     <Panel eyebrow="01 创建人生" title="新建人生档案" subtitle="设定初始参数，生成你的第一年人生。">
-      <form className="dossier-form" onSubmit={(event) => { event.preventDefault(); onSubmit(profile); }}>
-        <label>档案姓名<input value={profile.name} onChange={(event) => set('name', event.target.value)} /></label>
-        <label>出生年份<input type="number" value={profile.birth_year} onChange={(event) => set('birth_year', Number(event.target.value))} /></label>
-        <label className="wide">出生地<input value={profile.birth_place} onChange={(event) => set('birth_place', event.target.value)} /></label>
-        <Select label="家庭经济状况" value={profile.family_economy} onChange={(value) => set('family_economy', value as LifeCreate['family_economy'])} options={[['poor', '贫困'], ['ordinary', '普通'], ['comfortable', '富裕'], ['wealthy', '非常富裕']]} />
-        <Select label="家庭关系" value={profile.family_relationship} onChange={(value) => set('family_relationship', value as LifeCreate['family_relationship'])} options={[['distant', '疏远'], ['average', '一般'], ['warm', '和谐'], ['tense', '紧张']]} />
-        <ChipGroup title="初始性格" values={chips.personality} selected={profile.personality} onToggle={(value) => toggle('personality', value)} />
-        <ChipGroup title="天赋" values={chips.talents} selected={profile.talents} onToggle={(value) => toggle('talents', value)} />
-        <ChipGroup title="弱点" values={chips.weaknesses} selected={profile.weaknesses} onToggle={(value) => toggle('weaknesses', value)} />
-        <Select label="世界风格" value={profile.world_style} onChange={(value) => set('world_style', value as LifeCreate['world_style'])} options={[['realistic', '现实主义'], ['accelerated', '加速时代'], ['turbulent', '动荡时代'], ['gentle', '温和世界']]} />
-        <Select label="人生难度" value={profile.difficulty} onChange={(value) => set('difficulty', value as LifeCreate['difficulty'])} options={[['easy', '低'], ['normal', '普通'], ['hard', '高']]} />
-        <button className="primary wide" disabled={busy}>{busy ? '建档中...' : '开始人生'}</button>
-      </form>
+      <div className="create-layout">
+        <form className="dossier-form" onSubmit={(event) => { event.preventDefault(); onSubmit(profile); }}>
+          <label>档案姓名<input value={profile.name} onChange={(event) => set('name', event.target.value)} /></label>
+          <label>出生年份<input type="number" value={profile.birth_year} onChange={(event) => set('birth_year', Number(event.target.value))} /></label>
+          <label className="wide">出生地<input value={profile.birth_place} onChange={(event) => set('birth_place', event.target.value)} /></label>
+          <Select label="家庭经济状况" value={profile.family_economy} onChange={(value) => set('family_economy', value as LifeCreate['family_economy'])} options={[['poor', '贫困'], ['ordinary', '普通'], ['comfortable', '富裕'], ['wealthy', '非常富裕']]} />
+          <Select label="家庭关系" value={profile.family_relationship} onChange={(value) => set('family_relationship', value as LifeCreate['family_relationship'])} options={[['distant', '疏远'], ['average', '一般'], ['warm', '和谐'], ['tense', '紧张']]} />
+          <ChipGroup title="初始性格" values={chips.personality} selected={profile.personality} onToggle={(value) => toggle('personality', value)} />
+          <ChipGroup title="天赋" values={chips.talents} selected={profile.talents} onToggle={(value) => toggle('talents', value)} />
+          <ChipGroup title="弱点" values={chips.weaknesses} selected={profile.weaknesses} onToggle={(value) => toggle('weaknesses', value)} />
+          <Select label="世界风格" value={profile.world_style} onChange={(value) => set('world_style', value as LifeCreate['world_style'])} options={[['realistic', '现实主义'], ['accelerated', '加速时代'], ['turbulent', '动荡时代'], ['gentle', '温和世界']]} />
+          <Select label="人生难度" value={profile.difficulty} onChange={(value) => set('difficulty', value as LifeCreate['difficulty'])} options={[['easy', '低'], ['normal', '普通'], ['hard', '高']]} />
+          <button className="primary wide" disabled={busy}>{busy ? '建档中...' : '开始人生'}</button>
+        </form>
+        <SavedLives lives={savedLives} busy={busy} onLoadLife={onLoadLife} />
+      </div>
       <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="create" />
     </Panel>
+  );
+}
+
+function SavedLives({ lives, busy, onLoadLife }: { lives: LifeSummary[]; busy: boolean; onLoadLife: (lifeId: string) => void }) {
+  return (
+    <aside className="saved-lives">
+      <div>
+        <strong>已保存档案</strong>
+        <span>{lives.length} 份</span>
+      </div>
+      {lives.length === 0 && <p>暂无保存的人生档案。</p>}
+      {lives.map((life) => (
+        <button key={life.id} type="button" className="saved-life" disabled={busy} onClick={() => onLoadLife(life.id)}>
+          <span>{life.id.slice(0, 8).toUpperCase()}</span>
+          <strong>{life.name}</strong>
+          <small>{life.birth_year} - {life.current_year} · {life.age}岁 · {life.is_alive ? '进行中' : '已结案'}</small>
+        </button>
+      ))}
+    </aside>
   );
 }
 

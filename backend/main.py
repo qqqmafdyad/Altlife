@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
+import secrets
+import sqlite3
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from . import llm, store
 from .models import (
     AnnualTurn,
+    AuthResponse,
     Choice,
     ChoiceSubmit,
     CustomChoiceCommit,
@@ -20,14 +26,30 @@ from .models import (
     LifeCreate,
     LifeReport,
     LifeSnapshot,
+    LifeSummary,
     TimelineResponse,
+    UserLogin,
+    UserProfile,
+    UserRegister,
 )
 from .state import advance_life, build_report, create_life, generate_turn
+
+SESSION_COOKIE = "altlife_session"
+SESSION_DAYS = 30
+PASSWORD_ITERATIONS = 210_000
 
 app = FastAPI(title="AltLife API")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:5174",
+        "http://localhost:5174",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "tauri://localhost",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -39,11 +61,66 @@ def startup() -> None:
     store.init_db()
 
 
+def now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def user_profile(user: dict) -> UserProfile:
+    return UserProfile(id=user["id"], username=user["username"], created_at=user["created_at"])
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), PASSWORD_ITERATIONS)
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${salt}${digest.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algorithm, iterations, salt, digest = stored.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        candidate = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), int(iterations))
+        return hmac.compare_digest(candidate.hex(), digest)
+    except (ValueError, TypeError):
+        return False
+
+
+def set_session_cookie(response: Response, user_id: str) -> None:
+    session_id = secrets.token_urlsafe(32)
+    expires_at = datetime.now(UTC) + timedelta(days=SESSION_DAYS)
+    store.save_session(session_id, user_id, expires_at.isoformat())
+    response.set_cookie(
+        SESSION_COOKIE,
+        session_id,
+        max_age=SESSION_DAYS * 24 * 60 * 60,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def require_user(altlife_session: str | None = Cookie(default=None)) -> dict:
+    if not altlife_session:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    store.delete_expired_sessions(now_iso())
+    user = store.get_session_user(altlife_session, now_iso())
+    if not user:
+        raise HTTPException(status_code=401, detail="Session expired")
+    return user
+
+
 def load_life_or_404(life_id: str) -> Life:
     data = store.get_life(life_id)
     if not data:
         raise HTTPException(status_code=404, detail="Life not found")
     return Life.model_validate(data)
+
+
+def load_life_for_user(life_id: str, user: dict) -> Life:
+    life = load_life_or_404(life_id)
+    if store.get_life_owner(life_id) != user["id"]:
+        raise HTTPException(status_code=403, detail="Life does not belong to current user")
+    return life
 
 
 def load_turns(life_id: str) -> list[AnnualTurn]:
@@ -86,16 +163,16 @@ def streaming_response(producer) -> StreamingResponse:
     return StreamingResponse(stream_snapshot(producer), media_type="application/x-ndjson")
 
 
-async def create_snapshot(profile: LifeCreate, on_chunk=None) -> LifeSnapshot:
+async def create_snapshot(profile: LifeCreate, user: dict, on_chunk=None) -> LifeSnapshot:
     life = create_life(profile)
     turn = await generate_turn(life, [], on_chunk=on_chunk)
-    store.save_life(life.model_dump())
+    store.save_life(life.model_dump(), user_id=user["id"])
     store.save_turn(turn.model_dump())
     return LifeSnapshot(life=life, current_turn=turn)
 
 
-async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, on_chunk=None) -> LifeSnapshot:
-    life = load_life_or_404(life_id)
+async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, on_chunk=None) -> LifeSnapshot:
+    life = load_life_for_user(life_id, user)
     if not life.is_alive:
         raise HTTPException(status_code=409, detail="Life already ended")
     latest_data = store.latest_turn(life_id)
@@ -118,8 +195,8 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, on_chunk=None
     return LifeSnapshot(life=life, current_turn=next_turn)
 
 
-async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, on_chunk=None) -> LifeSnapshot:
-    life = load_life_or_404(life_id)
+async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, user: dict, on_chunk=None) -> LifeSnapshot:
+    life = load_life_for_user(life_id, user)
     if not life.is_alive:
         raise HTTPException(status_code=409, detail="Life already ended")
     latest_data = store.latest_turn(life_id)
@@ -141,61 +218,105 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
     return LifeSnapshot(life=life, current_turn=next_turn)
 
 
+@app.post("/api/auth/register", response_model=AuthResponse)
+def register(body: UserRegister, response: Response) -> AuthResponse:
+    username = body.username.strip().lower()
+    if store.get_user_by_username(username):
+        raise HTTPException(status_code=409, detail="Username already exists")
+    user = {"id": secrets.token_urlsafe(16), "username": username, "password_hash": hash_password(body.password)}
+    try:
+        store.create_user(user)
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="Username already exists") from None
+    saved = store.get_user(user["id"])
+    if not saved:
+        raise HTTPException(status_code=500, detail="User creation failed")
+    set_session_cookie(response, saved["id"])
+    return AuthResponse(user=user_profile(saved))
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+def login(body: UserLogin, response: Response) -> AuthResponse:
+    user = store.get_user_by_username(body.username.strip().lower())
+    if not user or not verify_password(body.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    set_session_cookie(response, user["id"])
+    return AuthResponse(user=user_profile(user))
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response, altlife_session: str | None = Cookie(default=None)) -> dict[str, bool]:
+    if altlife_session:
+        store.delete_session(altlife_session)
+    response.delete_cookie(SESSION_COOKIE)
+    return {"ok": True}
+
+
+@app.get("/api/auth/me", response_model=AuthResponse)
+def me(user: dict = Depends(require_user)) -> AuthResponse:
+    return AuthResponse(user=user_profile(user))
+
+
+@app.get("/api/me/lives", response_model=list[LifeSummary])
+def my_lives(user: dict = Depends(require_user)) -> list[LifeSummary]:
+    return [LifeSummary.model_validate(item) for item in store.list_life_summaries(user["id"])]
+
+
 @app.post("/api/lives", response_model=LifeSnapshot)
-async def create(profile: LifeCreate) -> LifeSnapshot:
-    return await create_snapshot(profile)
+async def create(profile: LifeCreate, user: dict = Depends(require_user)) -> LifeSnapshot:
+    return await create_snapshot(profile, user)
 
 
 @app.post("/api/lives/stream")
-async def create_stream(profile: LifeCreate) -> StreamingResponse:
-    return streaming_response(lambda on_chunk: create_snapshot(profile, on_chunk=on_chunk))
+async def create_stream(profile: LifeCreate, user: dict = Depends(require_user)) -> StreamingResponse:
+    return streaming_response(lambda on_chunk: create_snapshot(profile, user, on_chunk=on_chunk))
 
 
 @app.get("/api/lives/{life_id}", response_model=LifeSnapshot)
-def get_life(life_id: str) -> LifeSnapshot:
-    life = load_life_or_404(life_id)
+def get_life(life_id: str, user: dict = Depends(require_user)) -> LifeSnapshot:
+    life = load_life_for_user(life_id, user)
     latest = store.latest_turn(life_id)
     return LifeSnapshot(life=life, current_turn=AnnualTurn.model_validate(latest) if latest else None)
 
 
 @app.post("/api/lives/{life_id}/choices", response_model=LifeSnapshot)
-async def submit_choice(life_id: str, body: ChoiceSubmit) -> LifeSnapshot:
-    return await submit_choice_snapshot(life_id, body)
+async def submit_choice(life_id: str, body: ChoiceSubmit, user: dict = Depends(require_user)) -> LifeSnapshot:
+    return await submit_choice_snapshot(life_id, body, user)
 
 
 @app.post("/api/lives/{life_id}/choices/stream")
-async def submit_choice_stream(life_id: str, body: ChoiceSubmit) -> StreamingResponse:
-    return streaming_response(lambda on_chunk: submit_choice_snapshot(life_id, body, on_chunk=on_chunk))
+async def submit_choice_stream(life_id: str, body: ChoiceSubmit, user: dict = Depends(require_user)) -> StreamingResponse:
+    return streaming_response(lambda on_chunk: submit_choice_snapshot(life_id, body, user, on_chunk=on_chunk))
 
 
 @app.post("/api/lives/{life_id}/custom-choice", response_model=CustomChoicePreview)
-async def custom_choice(life_id: str, body: CustomChoiceRequest) -> CustomChoicePreview:
-    life = load_life_or_404(life_id)
+async def custom_choice(life_id: str, body: CustomChoiceRequest, user: dict = Depends(require_user)) -> CustomChoicePreview:
+    life = load_life_for_user(life_id, user)
     result = await llm.parse_custom_choice(life, body.text)
     return CustomChoicePreview.model_validate(result)
 
 
 @app.post("/api/lives/{life_id}/custom-choice/commit", response_model=LifeSnapshot)
-async def commit_custom_choice(life_id: str, body: CustomChoiceCommit) -> LifeSnapshot:
-    return await commit_custom_choice_snapshot(life_id, body)
+async def commit_custom_choice(life_id: str, body: CustomChoiceCommit, user: dict = Depends(require_user)) -> LifeSnapshot:
+    return await commit_custom_choice_snapshot(life_id, body, user)
 
 
 @app.post("/api/lives/{life_id}/custom-choice/commit/stream")
-async def commit_custom_choice_stream(life_id: str, body: CustomChoiceCommit) -> StreamingResponse:
-    return streaming_response(lambda on_chunk: commit_custom_choice_snapshot(life_id, body, on_chunk=on_chunk))
+async def commit_custom_choice_stream(life_id: str, body: CustomChoiceCommit, user: dict = Depends(require_user)) -> StreamingResponse:
+    return streaming_response(lambda on_chunk: commit_custom_choice_snapshot(life_id, body, user, on_chunk=on_chunk))
 
 
 @app.get("/api/lives/{life_id}/timeline", response_model=TimelineResponse)
-def timeline(life_id: str) -> TimelineResponse:
-    life = load_life_or_404(life_id)
+def timeline(life_id: str, user: dict = Depends(require_user)) -> TimelineResponse:
+    life = load_life_for_user(life_id, user)
     turns = load_turns(life_id)
     branches = [branch for turn in turns for branch in turn.collapsed_branches]
     return TimelineResponse(life=life, turns=turns, collapsed_branches=branches)
 
 
 @app.get("/api/lives/{life_id}/report", response_model=LifeReport)
-def report(life_id: str) -> LifeReport:
-    life = load_life_or_404(life_id)
+def report(life_id: str, user: dict = Depends(require_user)) -> LifeReport:
+    life = load_life_for_user(life_id, user)
     existing = store.get_report(life_id)
     if existing:
         return LifeReport.model_validate(existing)

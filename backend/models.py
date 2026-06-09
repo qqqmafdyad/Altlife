@@ -55,6 +55,36 @@ class LifeCreate(BaseModel):
     difficulty: Literal["easy", "normal", "hard"]
 
 
+class UserRegister(BaseModel):
+    username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_\-]+$")
+    password: str = Field(min_length=8, max_length=128)
+
+
+class UserLogin(BaseModel):
+    username: str = Field(min_length=1, max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserProfile(BaseModel):
+    id: str
+    username: str
+    created_at: str
+
+
+class AuthResponse(BaseModel):
+    user: UserProfile
+
+
+class LifeSummary(BaseModel):
+    id: str
+    name: str
+    birth_year: int
+    current_year: int
+    age: int
+    is_alive: bool
+    created_at: str
+
+
 class NewsItem(BaseModel):
     id: str
     category: NewsCategory

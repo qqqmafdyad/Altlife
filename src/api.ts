@@ -1,4 +1,4 @@
-import type { Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, TimelineResponse } from './types';
+import type { AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, LifeSummary, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -14,6 +14,7 @@ type StreamEvent<T> =
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {})
@@ -29,6 +30,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 async function streamRequest<T>(path: string, init: RequestInit, handlers: StreamHandlers = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...(init.headers ?? {})
@@ -72,12 +74,36 @@ async function streamRequest<T>(path: string, init: RequestInit, handlers: Strea
   return finalPayload;
 }
 
+export function register(username: string, password: string) {
+  return request<AuthResponse>('/api/auth/register', { method: 'POST', body: JSON.stringify({ username, password }) });
+}
+
+export function login(username: string, password: string) {
+  return request<AuthResponse>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+}
+
+export function logout() {
+  return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+}
+
+export function getMe() {
+  return request<AuthResponse>('/api/auth/me');
+}
+
+export function listMyLives() {
+  return request<LifeSummary[]>('/api/me/lives');
+}
+
 export function createLife(payload: LifeCreate) {
   return request<LifeSnapshot>('/api/lives', { method: 'POST', body: JSON.stringify(payload) });
 }
 
 export function createLifeStream(payload: LifeCreate, handlers?: StreamHandlers) {
   return streamRequest<LifeSnapshot>('/api/lives/stream', { method: 'POST', body: JSON.stringify(payload) }, handlers);
+}
+
+export function getLife(lifeId: string) {
+  return request<LifeSnapshot>(`/api/lives/${lifeId}`);
 }
 
 export function submitChoice(lifeId: string, choiceId: string) {

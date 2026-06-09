@@ -144,6 +144,18 @@ nav {
   gap: 8px;
 }
 
+.folder-card button {
+  width: 100%;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 8px;
+  background: rgba(48, 39, 25, 0.12);
+  border-color: rgba(48, 39, 25, 0.28);
+}
+
 .workspace {
   padding: 20px;
   overflow: hidden;
@@ -209,11 +221,92 @@ nav {
   border-radius: 6px;
 }
 
+.auth-form {
+  display: grid;
+  gap: 16px;
+  width: min(420px, 100%);
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.auth-tabs button {
+  background: #f7f0e1;
+}
+
+.auth-tabs button.active {
+  background: #20242a;
+  border-color: #20242a;
+  color: #fff8e8;
+}
+
+.create-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 820px) minmax(260px, 340px);
+  gap: 22px;
+  align-items: start;
+}
+
 .dossier-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(220px, 1fr));
   gap: 18px;
   max-width: 820px;
+}
+
+.saved-lives {
+  display: grid;
+  gap: 10px;
+  max-height: 620px;
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid #d4c6a9;
+  border-radius: 7px;
+  background: rgba(250, 245, 234, 0.72);
+}
+
+.saved-lives > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: #554b3b;
+}
+
+.saved-lives > div span,
+.saved-lives p {
+  color: #7d6d54;
+}
+
+.saved-lives p {
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+
+.saved-life {
+  height: auto;
+  min-height: 86px;
+  display: grid;
+  gap: 3px;
+  align-content: center;
+  justify-items: start;
+  text-align: left;
+  background: #f7f0e1;
+}
+
+.saved-life span {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #20242a;
+  color: #fff8e8;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.saved-life small {
+  color: #77674f;
 }
 
 label,
@@ -881,6 +974,20 @@ select {
     border: 1px solid #d4c4a6;
     border-radius: 8px;
     background: rgba(250, 246, 236, 0.72);
+  }
+
+  .create-layout,
+  .report-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .saved-lives {
+    max-height: none;
+    padding: 12px;
+  }
+
+  .saved-life {
+    min-height: 78px;
   }
 
   label,

@@ -1,6 +1,26 @@
 export type PublicState = Record<string, number>;
 export type HiddenState = Record<string, number>;
 
+export type UserProfile = {
+  id: string;
+  username: string;
+  created_at: string;
+};
+
+export type AuthResponse = {
+  user: UserProfile;
+};
+
+export type LifeSummary = {
+  id: string;
+  name: string;
+  birth_year: number;
+  current_year: number;
+  age: number;
+  is_alive: boolean;
+  created_at: string;
+};
+
 export type LifeCreate = {
   name: string;
   birth_year: number;
