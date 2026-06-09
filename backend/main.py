@@ -6,6 +6,7 @@ import hmac
 import json
 import secrets
 import sqlite3
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
@@ -23,6 +24,7 @@ from .models import (
     CustomChoiceCommit,
     CustomChoicePreview,
     CustomChoiceRequest,
+    DeliveredFutureLetter,
     Life,
     LifeCreate,
     LifeReport,
@@ -35,6 +37,7 @@ from .models import (
     PublicLife,
     PublicLifeSnapshot,
     PublicTimelineResponse,
+    SealedFutureLetterNotice,
     TimelineResponse,
     UserLogin,
     UserProfile,
@@ -213,6 +216,75 @@ def public_timeline(life: Life) -> PublicTimelineResponse:
     )
 
 
+def future_letter_delivery_age(age: int) -> int | None:
+    return {
+        14: 18,
+        17: 25,
+        18: 25,
+        29: 40,
+        30: 40,
+        40: 55,
+        55: 70,
+    }.get(age)
+
+
+def sealed_letter_notice(letter: dict) -> SealedFutureLetterNotice:
+    return SealedFutureLetterNotice.model_validate(letter)
+
+
+def delivered_letter(letter: dict) -> DeliveredFutureLetter:
+    return DeliveredFutureLetter.model_validate(letter)
+
+
+def snapshot_with_letters(
+    life: Life,
+    current_turn: AnnualTurn | None,
+    new_letter_notice: SealedFutureLetterNotice | None = None,
+) -> LifeSnapshot:
+    due = store.list_due_letters(life.id, life.current_year)
+    delivered = [delivered_letter(letter) for letter in due]
+    store.mark_letters_delivered([letter.id for letter in delivered])
+    return LifeSnapshot(
+        life=life,
+        current_turn=current_turn,
+        due_letters=delivered,
+        new_letter_notice=new_letter_notice,
+    )
+
+
+async def maybe_create_future_letter(
+    life: Life,
+    completed_turn: AnnualTurn,
+    user: dict,
+    model_tier: ModelTier,
+) -> SealedFutureLetterNotice | None:
+    deliver_age = future_letter_delivery_age(completed_turn.age)
+    if deliver_age is None or not life.is_alive:
+        return None
+    deliver_year = life.profile.birth_year + deliver_age
+    existing = store.find_future_letter(life.id, completed_turn.year, deliver_year)
+    if existing:
+        return sealed_letter_notice(existing)
+    generated = await llm.generate_future_letter(life, completed_turn, deliver_age, model_tier)
+    saved = store.create_future_letter(
+        {
+            "id": str(uuid.uuid4()),
+            "life_id": life.id,
+            "created_turn_id": completed_turn.id,
+            "created_year": completed_turn.year,
+            "created_age": completed_turn.age,
+            "deliver_year": generated["deliver_year"],
+            "deliver_age": generated["deliver_age"],
+            "title": generated["title"],
+            "teaser": generated["teaser"],
+            "sealed_body": generated["sealed_body"],
+            "created_at": now_iso(),
+        },
+        user["id"],
+    )
+    return sealed_letter_notice(saved) if saved else None
+
+
 def load_shared_life(token: str) -> Life:
     share = store.get_share_by_token(token)
     if not share:
@@ -264,7 +336,7 @@ async def create_snapshot(profile: LifeCreate, user: dict, on_chunk=None) -> Lif
     turn = await generate_turn(life, [], model_tier=model_tier, on_chunk=on_chunk)
     store.save_life(life.model_dump(), user_id=user["id"])
     store.save_turn(turn.model_dump())
-    return LifeSnapshot(life=life, current_turn=turn)
+    return snapshot_with_letters(life, turn)
 
 
 async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, on_chunk=None) -> LifeSnapshot:
@@ -280,16 +352,17 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, o
         raise HTTPException(status_code=400, detail="Choice not found")
     life, completed_turn = advance_life(life, turn, selected)
     store.save_turn(completed_turn.model_dump())
+    letter_model_tier = consume_model_tier(user)
+    new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, letter_model_tier)
     if life.is_alive:
-        model_tier = consume_model_tier(user)
-        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=model_tier, on_chunk=on_chunk)
+        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=letter_model_tier, on_chunk=on_chunk)
         store.save_turn(next_turn.model_dump())
     else:
         next_turn = completed_turn
         report = build_report(life, load_turns(life_id))
         store.save_report(life_id, report.model_dump())
     store.save_life(life.model_dump())
-    return LifeSnapshot(life=life, current_turn=next_turn)
+    return snapshot_with_letters(life, next_turn, new_letter_notice)
 
 
 async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, user: dict, on_chunk=None) -> LifeSnapshot:
@@ -304,16 +377,17 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
     turn.choices.append(custom)
     life, completed_turn = advance_life(life, turn, custom)
     store.save_turn(completed_turn.model_dump())
+    letter_model_tier = consume_model_tier(user)
+    new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, letter_model_tier)
     if life.is_alive:
-        model_tier = consume_model_tier(user)
-        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=model_tier, on_chunk=on_chunk)
+        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=letter_model_tier, on_chunk=on_chunk)
         store.save_turn(next_turn.model_dump())
     else:
         next_turn = completed_turn
         report = build_report(life, load_turns(life_id))
         store.save_report(life_id, report.model_dump())
     store.save_life(life.model_dump())
-    return LifeSnapshot(life=life, current_turn=next_turn)
+    return snapshot_with_letters(life, next_turn, new_letter_notice)
 
 
 @app.post("/api/auth/register", response_model=AuthResponse)
@@ -441,7 +515,7 @@ async def create_stream(profile: LifeCreate, user: dict = Depends(require_user))
 def get_life(life_id: str, user: dict = Depends(require_user)) -> LifeSnapshot:
     life = load_life_for_user(life_id, user)
     latest = store.latest_turn(life_id)
-    return LifeSnapshot(life=life, current_turn=AnnualTurn.model_validate(latest) if latest else None)
+    return snapshot_with_letters(life, AnnualTurn.model_validate(latest) if latest else None)
 
 
 @app.post("/api/lives/{life_id}/choices", response_model=LifeSnapshot)

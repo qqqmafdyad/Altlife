@@ -150,6 +150,7 @@ class AnnualTurn(BaseModel):
     world_news: list[NewsItem]
     local_change: LocalChange
     personal_event: str
+    year_journal: str | None = None
     choices: list[Choice]
     selected_choice: Choice | None = None
     applied_effect: dict[str, int] = Field(default_factory=dict)
@@ -170,9 +171,49 @@ class Life(BaseModel):
     epitaph: str | None = None
 
 
+class FutureLetter(BaseModel):
+    id: str
+    life_id: str
+    created_turn_id: str
+    created_year: int
+    created_age: int
+    deliver_year: int
+    deliver_age: int
+    title: str
+    teaser: str
+    sealed_body: str
+    is_delivered: bool = False
+    created_at: str
+    delivered_at: str | None = None
+
+
+class SealedFutureLetterNotice(BaseModel):
+    id: str
+    created_year: int
+    created_age: int
+    deliver_year: int
+    deliver_age: int
+    title: str
+    teaser: str
+
+
+class DeliveredFutureLetter(BaseModel):
+    id: str
+    created_year: int
+    created_age: int
+    deliver_year: int
+    deliver_age: int
+    title: str
+    teaser: str
+    sealed_body: str
+    delivered_at: str | None = None
+
+
 class LifeSnapshot(BaseModel):
     life: Life
     current_turn: AnnualTurn | None = None
+    due_letters: list[DeliveredFutureLetter] = Field(default_factory=list)
+    new_letter_notice: SealedFutureLetterNotice | None = None
 
 
 class PublicAnnualTurn(BaseModel):
@@ -183,6 +224,7 @@ class PublicAnnualTurn(BaseModel):
     world_news: list[NewsItem]
     local_change: LocalChange
     personal_event: str
+    year_journal: str | None = None
     choices: list[Choice]
     selected_choice: Choice | None = None
     applied_effect: dict[str, int] = Field(default_factory=dict)

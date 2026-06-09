@@ -93,6 +93,7 @@ export type AnnualTurn = {
   world_news: NewsItem[];
   local_change: LocalChange;
   personal_event: string;
+  year_journal?: string | null;
   choices: Choice[];
   selected_choice?: Choice | null;
   applied_effect: Record<string, number>;
@@ -113,9 +114,26 @@ export type Life = {
   epitaph?: string | null;
 };
 
+export type SealedFutureLetterNotice = {
+  id: string;
+  created_year: number;
+  created_age: number;
+  deliver_year: number;
+  deliver_age: number;
+  title: string;
+  teaser: string;
+};
+
+export type DeliveredFutureLetter = SealedFutureLetterNotice & {
+  sealed_body: string;
+  delivered_at?: string | null;
+};
+
 export type LifeSnapshot = {
   life: Life;
   current_turn: AnnualTurn | null;
+  due_letters: DeliveredFutureLetter[];
+  new_letter_notice?: SealedFutureLetterNotice | null;
 };
 
 export type PublicAnnualTurn = Omit<AnnualTurn, 'life_id' | 'hidden_state'>;

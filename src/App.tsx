@@ -1,7 +1,7 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react';
-import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, LogOut, RotateCcw, Search, Settings, Share2, Trash2, X } from 'lucide-react';
+import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, RotateCcw, Search, Send, Settings, Share2, Trash2, X } from 'lucide-react';
 import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listMyLives, login, logout, parseCustomChoice, register, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream } from './api';
-import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse, UserProfile } from './types';
+import type { AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -62,6 +62,7 @@ type GenerationDraft = {
   news: { category?: string; title?: string; summary?: string }[];
   localChange?: { title?: string; description?: string };
   personalEvent?: string;
+  yearJournal?: string;
   choices: { category?: Choice['category']; title?: string; description?: string; gain?: string; cost?: string }[];
 };
 
@@ -152,6 +153,7 @@ function extractGenerationDraft(buffer: string): GenerationDraft {
       description: extractStringValue(localSource, 'description')?.value
     } : undefined,
     personalEvent: extractStringValue(buffer, 'personal_event')?.value,
+    yearJournal: extractStringValue(buffer, 'year_journal')?.value,
     choices
   };
 }
@@ -175,6 +177,8 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState('');
   const [streamBuffer, setStreamBuffer] = useState('');
+  const [sealedNotice, setSealedNotice] = useState<SealedFutureLetterNotice | null>(null);
+  const [deliveredLetters, setDeliveredLetters] = useState<DeliveredFutureLetter[]>([]);
 
   useEffect(() => {
     if (shareToken) {
@@ -206,6 +210,12 @@ function App() {
       onStatus: setStreamStatus,
       onChunk: (chunk: string) => setStreamBuffer((prev) => `${prev}${chunk}`)
     };
+  }
+
+  function absorbSnapshot(result: LifeSnapshot) {
+    setSnapshot(result);
+    setSealedNotice(result.new_letter_notice ?? null);
+    setDeliveredLetters(result.due_letters ?? []);
   }
 
   async function refreshLives() {
@@ -277,7 +287,7 @@ function App() {
   async function onLoadLife(lifeId: string) {
     const result = await guarded(() => getLife(lifeId));
     if (result) {
-      setSnapshot(result);
+      absorbSnapshot(result);
       setTimeline(null);
       setReport(null);
       setView(result.life.is_alive ? 'year' : 'death');
@@ -326,7 +336,7 @@ function App() {
   async function onCreated(profile: LifeCreate) {
     const result = await guarded(() => createLifeStream(profile, streamHandlers()));
     if (result) {
-      setSnapshot(result);
+      absorbSnapshot(result);
       setTimeline(null);
       setReport(null);
       setView('year');
@@ -340,7 +350,7 @@ function App() {
     resetStream(`正在推演“${choice.title}”之后的一年...`);
     const result = await guarded(() => submitChoiceStream(snapshot.life.id, choice.id, streamHandlers()));
     if (result) {
-      setSnapshot(result);
+      absorbSnapshot(result);
       setTimeline(null);
       if (result.life.is_alive) setView('year');
       else setView('death');
@@ -354,7 +364,7 @@ function App() {
     resetStream(`正在推演自定义选择“${choice.title}”...`);
     const result = await guarded(() => commitCustomChoiceStream(snapshot.life.id, choice, streamHandlers()));
     if (result) {
-      setSnapshot(result);
+      absorbSnapshot(result);
       setTimeline(null);
       if (result.life.is_alive) setView('year');
       else setView('death');
@@ -458,6 +468,8 @@ function App() {
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
       </section>
+      {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
+      {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
     </main>
   );
 }
@@ -622,6 +634,7 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
         <article className="local-change"><h3>{turn.local_change.title}</h3><p>{turn.local_change.description}</p></article>
         {turn.premonition && <div className="premonition"><HeartPulse size={18} />{turn.premonition}</div>}
         <p className="personal-event">{turn.personal_event}</p>
+        {turn.year_journal && <JournalEntry text={turn.year_journal} />}
         <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="year" />
         <h2>你的选择</h2>
         <div className="choices-grid">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled={busy} onChoose={() => onChoice(choice)} />)}</div>
@@ -655,6 +668,7 @@ function SharedAnnualView({ turn, onTimeline }: { turn: PublicAnnualTurn; onTime
         <article className="local-change"><h3>{turn.local_change.title}</h3><p>{turn.local_change.description}</p></article>
         {turn.premonition && <div className="premonition"><HeartPulse size={18} />{turn.premonition}</div>}
         <p className="personal-event">{turn.personal_event}</p>
+        {turn.year_journal && <JournalEntry text={turn.year_journal} />}
         {turn.selected_choice && <article className="selected-choice"><span>已选择</span><strong>{turn.selected_choice.title}</strong><p>{turn.selected_choice.description}</p><EffectList effect={turn.applied_effect} /></article>}
         <h2>当年可选路径</h2>
         <div className="choices-grid shared-choices">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled onChoose={() => undefined} />)}</div>
@@ -666,7 +680,7 @@ function SharedAnnualView({ turn, onTimeline }: { turn: PublicAnnualTurn; onTime
 
 function PublicTimelinePanel({ timeline, onLoad }: { timeline: PublicTimelineResponse | null; onLoad: () => void }) {
   if (!timeline) return <EmptyState icon={<BookOpen />} text="共享时间线尚未载入" action="读取时间线" onAction={onLoad} />;
-  return <Panel eyebrow="02 时间线" title="共享人生时间线" subtitle="查看这份档案已经走过的年份。"><div className="timeline">{timeline.turns.map((turn) => <article key={turn.id} className={turn.selected_choice ? 'timeline-row done' : 'timeline-row'}><time>{turn.year}<small>{turn.age}岁</small></time><div><p>{turn.personal_event}</p>{turn.selected_choice && <strong>选择：{turn.selected_choice.title}</strong>}{turn.collapsed_branches.length > 0 && <span>{turn.collapsed_branches.length} 条坍缩分支</span>}</div></article>)}</div></Panel>;
+  return <Panel eyebrow="02 时间线" title="共享人生时间线" subtitle="查看这份档案已经走过的年份。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
 function SharedDeathPanel({ snapshot, onReport }: { snapshot: PublicLifeSnapshot; onReport: () => void }) {
@@ -693,6 +707,7 @@ function GenerationStream({ status, buffer, active, mode }: { status: string; bu
       </div>
       <article className="local-change growing-card"><h3>{draft.localChange?.title || '本地环境正在变化...'}</h3><p>{draft.localChange?.description || '城市、家庭和时代的压力正在汇入这一年。'}</p></article>
       <p className="personal-event growing-card">{draft.personalEvent || '个人事件正在生成...'}</p>
+      <JournalEntry text={draft.yearJournal || '这一年的自述正在写入档案。'} growing />
       <h2>你的选择正在展开</h2>
       <div className="choices-grid">
         {choices.slice(0, 6).map((choice, index) => (
@@ -705,6 +720,73 @@ function GenerationStream({ status, buffer, active, mode }: { status: string; bu
         ))}
       </div>
     </section>
+  );
+}
+
+function JournalEntry({ text, growing = false }: { text: string; growing?: boolean }) {
+  return <article className={growing ? 'journal-entry growing-card' : 'journal-entry'}><span>年记</span><p>{text}</p></article>;
+}
+
+function TimelineRow({ turn }: { turn: AnnualTurn | PublicAnnualTurn }) {
+  return (
+    <article className={turn.selected_choice ? 'timeline-row done' : 'timeline-row'}>
+      <time>{turn.year}<small>{turn.age}岁</small></time>
+      <div>
+        <p>{turn.personal_event}</p>
+        {turn.year_journal && <blockquote>{turn.year_journal}</blockquote>}
+        {turn.selected_choice && <strong>选择：{turn.selected_choice.title}</strong>}
+        {turn.collapsed_branches.length > 0 && <span>{turn.collapsed_branches.length} 条坍缩分支</span>}
+      </div>
+    </article>
+  );
+}
+
+function SealedFutureLetterModal({ notice, onClose }: { notice: SealedFutureLetterNotice; onClose: () => void }) {
+  return (
+    <div className="letter-overlay" role="dialog" aria-modal="true" aria-labelledby="sealed-letter-title">
+      <button className="letter-scrim" aria-label="稍后再说" onClick={onClose} />
+      <section className="future-letter-modal sealed">
+        <header>
+          <span>FUTURE LETTER GENERATED</span>
+          <button aria-label="关闭未来信件提示" onClick={onClose}><X size={18} /></button>
+        </header>
+        <div className="future-letter-envelope"><Mail size={42} /><Lock size={18} /></div>
+        <h2 id="sealed-letter-title">未来信件已生成</h2>
+        <p>你写了一封信，但是现在似乎还不知道是什么内容。这封信已经被密封，将在未来的某个时刻自动送达。</p>
+        <dl>
+          <dt>写信时间</dt><dd>{notice.created_age} 岁 / {notice.created_year} 年</dd>
+          <dt>送达时间</dt><dd>{notice.deliver_age} 岁 / {notice.deliver_year} 年</dd>
+          <dt>封面提示</dt><dd>{notice.teaser}</dd>
+        </dl>
+        <div className="letter-actions"><button onClick={onClose}>稍后再说</button><button className="primary" onClick={onClose}><Send size={16} />锁定并寄往未来</button></div>
+      </section>
+    </div>
+  );
+}
+
+function DeliveredFutureLettersModal({ letters, onClose }: { letters: DeliveredFutureLetter[]; onClose: () => void }) {
+  const [index, setIndex] = useState(0);
+  const letter = letters[Math.min(index, letters.length - 1)];
+  const hasMore = index < letters.length - 1;
+
+  return (
+    <div className="letter-overlay" role="dialog" aria-modal="true" aria-labelledby="delivered-letter-title">
+      <button className="letter-scrim" aria-label="关闭来自过去的信" onClick={onClose} />
+      <section className="future-letter-modal delivered">
+        <header>
+          <span>PAST LETTER UNSEALED</span>
+          <button aria-label="关闭来自过去的信" onClick={onClose}><X size={18} /></button>
+        </header>
+        <div className="delivered-letter-meta"><Mail size={20} /><span>{letter.created_age} 岁的你写给 {letter.deliver_age} 岁的你</span></div>
+        <h2 id="delivered-letter-title">{letter.title}</h2>
+        <article className="delivered-letter-body">{letter.sealed_body.split('\n').map((line, lineIndex) => <p key={`${letter.id}-${lineIndex}`}>{line || ' '}</p>)}</article>
+        <dl>
+          <dt>写于</dt><dd>{letter.created_year} 年</dd>
+          <dt>送达</dt><dd>{letter.deliver_year} 年</dd>
+        </dl>
+        <div className="letter-actions">{hasMore ? <button className="primary" onClick={() => setIndex(index + 1)}>读下一封</button> : <button className="primary" onClick={onClose}>收进档案</button>}</div>
+      </section>
+    </div>
   );
 }
 
@@ -726,7 +808,7 @@ function Stat({ label, value }: { label: string; value: number }) {
 
 function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null; onLoad: () => void }) {
   if (!timeline) return <EmptyState icon={<BookOpen />} text="时间线尚未载入" action="读取时间线" onAction={onLoad} />;
-  return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <article key={turn.id} className={turn.selected_choice ? 'timeline-row done' : 'timeline-row'}><time>{turn.year}<small>{turn.age}岁</small></time><div><p>{turn.personal_event}</p>{turn.selected_choice && <strong>选择：{turn.selected_choice.title}</strong>}{turn.collapsed_branches.length > 0 && <span>{turn.collapsed_branches.length} 条坍缩分支</span>}</div></article>)}</div></Panel>;
+  return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
 function DeathPanel({ snapshot, onReport, onRestart }: { snapshot: LifeSnapshot; onReport: () => void; onRestart: () => void }) {

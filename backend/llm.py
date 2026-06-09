@@ -50,6 +50,7 @@ YEAR_SCHEMA_HINT = {
     ],
     "local_change": {"title": "string", "description": "string", "effect": {"career": 1}},
     "personal_event": "string",
+    "year_journal": "第一人称中文年记，2-4句，像当年的自己写下这一年发生了什么。",
     "choices": [
         {
             "id": "C1",
@@ -79,6 +80,12 @@ CUSTOM_SCHEMA_HINT = {
         "risk_level": 40,
         "requires": "string or null",
     },
+}
+
+FUTURE_LETTER_SCHEMA_HINT = {
+    "title": "string",
+    "teaser": "不透露正文的短提示",
+    "sealed_body": "第一人称中文信件正文，写给未来的自己",
 }
 
 
@@ -138,8 +145,23 @@ def fallback_year(life: Life, history: list[dict[str, Any]]) -> dict[str, Any]:
         "world_news": news,
         "local_change": local_change,
         "personal_event": _personal_event(life, history),
+        "year_journal": _year_journal(life, history),
         "choices": choices[: rng.randint(4, 6)],
     }
+
+
+def _year_journal(life: Life, history: list[dict[str, Any]]) -> str:
+    previous = history[-1].get("selected_choice", {}).get("title") if history else None
+    if life.age < 7:
+        return f"今年我还说不清 {life.profile.birth_place} 对我意味着什么，只记得家里的声音和大人的表情会改变一天的天气。很多事还不是选择，但它们已经在塑造我。"
+    if life.age < 18:
+        detail = f"，也常想起上一年的“{previous}”" if previous else ""
+        return f"这一年我在成绩、朋友和家人的期待之间来回摆动{detail}。我开始意识到，长大不是突然发生的，而是每天都把一点自由和一点害怕塞进口袋里。"
+    if life.age < 30:
+        return "这一年我更清楚地感觉到，世界不会替我解释我的身份。我一边寻找收入、关系和方向，一边学着承认有些选择真的会留下痕迹。"
+    if life.age < 55:
+        return "这一年生活变得更像一张责任清单，名字、账单和承诺都压在同一页上。我仍然想保留一点自己的声音，但也知道很多人正在依靠我。"
+    return "这一年我开始更认真地听身体和回忆说话。很多旧事不再尖锐，却会在安静的时候回来，提醒我这一生究竟把什么留在了手里。"
 
 
 def _news_summary(category: str, life: Life) -> str:
@@ -235,6 +257,7 @@ def _normalize_year(data: dict[str, Any]) -> dict[str, Any]:
         "world_news": news,
         "local_change": local_change,
         "personal_event": str(data["personal_event"]),
+        "year_journal": str(data.get("year_journal") or "").strip() or None,
         "choices": choices,
     }
 
@@ -260,7 +283,8 @@ async def generate_year(life: Life, history: list[dict[str, Any]], model_tier: M
             "required_schema": YEAR_SCHEMA_HINT,
             "rules": [
                 "Generate 1-3 world_news items.",
-                "Generate one local_change and one personal_event.",
+                "Generate one local_change, one personal_event, and one year_journal.",
+                "year_journal must be first-person Chinese, 2-4 sentences, summarizing what happened this year without mentioning stat changes.",
                 "Generate 4-6 choices covering stable, adventure, avoidance, relationship, self, black_swan where appropriate.",
                 "Choice ids must be C1, C2, C3...",
                 "Use Chinese narrative text.",
@@ -278,6 +302,69 @@ async def generate_year(life: Life, history: list[dict[str, Any]], model_tier: M
         return _normalize_year(result)
     except Exception:
         return fallback_year(life, history)
+
+
+async def generate_future_letter(life: Life, turn: Any, deliver_age: int, model_tier: ModelTier) -> dict[str, Any]:
+    deliver_year = life.profile.birth_year + deliver_age
+    if get_model_config(model_tier).configured:
+        try:
+            payload = {
+                "life": life.model_dump(),
+                "created_turn": turn.model_dump(),
+                "deliver_age": deliver_age,
+                "deliver_year": deliver_year,
+                "required_schema": FUTURE_LETTER_SCHEMA_HINT,
+                "rules": [
+                    "Write from the current self to the future self in first-person Chinese.",
+                    "Ground the letter in this year's personal_event, year_journal, selected_choice, and emotional state.",
+                    "Do not reveal future events; this is a sealed letter, not prophecy.",
+                    "teaser must be safe to show before delivery and must not spoil sealed_body.",
+                ],
+            }
+            result = await _stream_chat_json(
+                model_tier,
+                [
+                    {"role": "system", "content": _system_prompt()},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ],
+                max_tokens=1100,
+            )
+            return _normalize_future_letter(result, deliver_age, deliver_year)
+        except Exception:
+            pass
+    return fallback_future_letter(life, turn, deliver_age, deliver_year)
+
+
+def fallback_future_letter(life: Life, turn: Any, deliver_age: int, deliver_year: int) -> dict[str, Any]:
+    selected = f"，也记得自己选择了“{turn.selected_choice.title}”" if getattr(turn, "selected_choice", None) else ""
+    body = (
+        f"写给 {deliver_age} 岁的我：\n\n"
+        f"今年我 {turn.age} 岁，{turn.personal_event}{selected}。"
+        f"我还不知道你会变成什么样，只希望你看到这封信时，还能认出此刻的我。"
+        f"如果这些年让你很累，请别急着否定我当年的笨拙；那也是我能拿出来的勇气。"
+    )
+    return {
+        "title": f"写给 {deliver_age} 岁的我",
+        "teaser": "一封来自旧年份的密封信，里面保存着当时还说不出口的话。",
+        "sealed_body": body,
+        "deliver_age": deliver_age,
+        "deliver_year": deliver_year,
+    }
+
+
+def _normalize_future_letter(data: dict[str, Any], deliver_age: int, deliver_year: int) -> dict[str, Any]:
+    title = str(data.get("title") or f"写给 {deliver_age} 岁的我").strip()[:80]
+    teaser = str(data.get("teaser") or "一封密封的未来信。很短，却不能提前拆开。").strip()[:160]
+    sealed_body = str(data.get("sealed_body") or "").strip()
+    if not sealed_body:
+        raise ValueError("Future letter body is empty")
+    return {
+        "title": title,
+        "teaser": teaser,
+        "sealed_body": sealed_body,
+        "deliver_age": deliver_age,
+        "deliver_year": deliver_year,
+    }
 
 
 async def parse_custom_choice(life: Life, text: str, model_tier: ModelTier) -> dict[str, Any]:

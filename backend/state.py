@@ -118,6 +118,7 @@ async def generate_turn(life: Life, history: list[dict[str, Any]], model_tier: M
         world_news=generated["world_news"],
         local_change=generated["local_change"],
         personal_event=generated["personal_event"],
+        year_journal=generated.get("year_journal"),
         choices=generated["choices"],
         premonition=death_premonition(life, public, hidden),
     )
@@ -252,6 +253,7 @@ def build_report(life: Life, turns: list[AnnualTurn]) -> LifeReport:
     ]
     timeline = [
         f"{turn.year} / {turn.age}岁：{turn.personal_event}"
+        + (f" 年记：{turn.year_journal}" if turn.year_journal else "")
         + (f" 选择：{turn.selected_choice.title}" if turn.selected_choice else "")
         for turn in turns
     ]

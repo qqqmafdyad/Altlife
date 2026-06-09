@@ -63,6 +63,25 @@ CREATE TABLE IF NOT EXISTS model_usage (
   PRIMARY KEY(user_id, usage_date),
   FOREIGN KEY(user_id) REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS future_letters (
+  id TEXT PRIMARY KEY,
+  life_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_turn_id TEXT NOT NULL,
+  created_year INTEGER NOT NULL,
+  created_age INTEGER NOT NULL,
+  deliver_year INTEGER NOT NULL,
+  deliver_age INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  teaser TEXT NOT NULL,
+  sealed_body TEXT NOT NULL,
+  is_delivered INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  delivered_at TEXT,
+  UNIQUE(life_id, created_year, deliver_year),
+  FOREIGN KEY(life_id) REFERENCES lives(id),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
 """
 
 
@@ -309,3 +328,69 @@ def get_report(life_id: str) -> dict[str, Any] | None:
     with connect() as conn:
         row = conn.execute("SELECT data FROM reports WHERE life_id = ?", (life_id,)).fetchone()
     return json.loads(row["data"]) if row else None
+
+
+def create_future_letter(letter: dict[str, Any], user_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO future_letters (
+              id, life_id, user_id, created_turn_id, created_year, created_age,
+              deliver_year, deliver_age, title, teaser, sealed_body
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                letter["id"],
+                letter["life_id"],
+                user_id,
+                letter["created_turn_id"],
+                letter["created_year"],
+                letter["created_age"],
+                letter["deliver_year"],
+                letter["deliver_age"],
+                letter["title"],
+                letter["teaser"],
+                letter["sealed_body"],
+            ),
+        )
+        row = conn.execute("SELECT * FROM future_letters WHERE id = ?", (letter["id"],)).fetchone()
+    return _future_letter_row(row) if row else None
+
+
+def find_future_letter(life_id: str, created_year: int, deliver_year: int) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM future_letters WHERE life_id = ? AND created_year = ? AND deliver_year = ?",
+            (life_id, created_year, deliver_year),
+        ).fetchone()
+    return _future_letter_row(row) if row else None
+
+
+def list_due_letters(life_id: str, current_year: int) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM future_letters
+            WHERE life_id = ? AND deliver_year <= ? AND is_delivered = 0
+            ORDER BY deliver_year ASC, created_year ASC
+            """,
+            (life_id, current_year),
+        ).fetchall()
+    return [_future_letter_row(row) for row in rows]
+
+
+def mark_letters_delivered(letter_ids: list[str]) -> None:
+    if not letter_ids:
+        return
+    placeholders = ",".join("?" for _ in letter_ids)
+    with connect() as conn:
+        conn.execute(
+            f"UPDATE future_letters SET is_delivered = 1, delivered_at = CURRENT_TIMESTAMP WHERE id IN ({placeholders})",
+            tuple(letter_ids),
+        )
+
+
+def _future_letter_row(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    data["is_delivered"] = bool(data["is_delivered"])
+    return data
