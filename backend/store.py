@@ -40,6 +40,16 @@ CREATE TABLE IF NOT EXISTS reports (
   data TEXT NOT NULL,
   FOREIGN KEY(life_id) REFERENCES lives(id)
 );
+CREATE TABLE IF NOT EXISTS life_shares (
+  token TEXT PRIMARY KEY,
+  life_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  revoked_at TEXT,
+  last_accessed_at TEXT,
+  FOREIGN KEY(life_id) REFERENCES lives(id),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
 """
 
 
@@ -153,6 +163,55 @@ def list_life_summaries(user_id: str) -> list[dict[str, Any]]:
             }
         )
     return summaries
+
+
+def get_life_share(user_id: str, life_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM life_shares
+            WHERE user_id = ? AND life_id = ? AND revoked_at IS NULL
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (user_id, life_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_life_share(token: str, user_id: str, life_id: str) -> dict[str, Any]:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE life_shares SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND life_id = ? AND revoked_at IS NULL",
+            (user_id, life_id),
+        )
+        conn.execute(
+            "INSERT INTO life_shares (token, life_id, user_id) VALUES (?, ?, ?)",
+            (token, life_id, user_id),
+        )
+        row = conn.execute("SELECT * FROM life_shares WHERE token = ?", (token,)).fetchone()
+    return dict(row)
+
+
+def get_share_by_token(token: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM life_shares WHERE token = ? AND revoked_at IS NULL",
+            (token,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def revoke_life_share(user_id: str, life_id: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE life_shares SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND life_id = ? AND revoked_at IS NULL",
+            (user_id, life_id),
+        )
+
+
+def touch_life_share(token: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE life_shares SET last_accessed_at = CURRENT_TIMESTAMP WHERE token = ?", (token,))
 
 
 def save_turn(turn: dict[str, Any]) -> None:

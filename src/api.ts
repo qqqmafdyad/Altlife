@@ -1,4 +1,4 @@
-import type { AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, LifeSummary, TimelineResponse } from './types';
+import type { AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -19,6 +19,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {})
     }
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail ?? `Request failed: ${response.status}`);
+  }
+  return response.json();
+}
+
+async function publicRequest<T>(path: string): Promise<T> {
+  const response = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' }
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
@@ -94,6 +105,18 @@ export function listMyLives() {
   return request<LifeSummary[]>('/api/me/lives');
 }
 
+export function getLifeShare(lifeId: string) {
+  return request<LifeShareInfo | null>(`/api/me/lives/${lifeId}/share`);
+}
+
+export function createLifeShare(lifeId: string) {
+  return request<LifeShareInfo>(`/api/me/lives/${lifeId}/share`, { method: 'POST' });
+}
+
+export function revokeLifeShare(lifeId: string) {
+  return request<{ ok: boolean }>(`/api/me/lives/${lifeId}/share`, { method: 'DELETE' });
+}
+
 export function createLife(payload: LifeCreate) {
   return request<LifeSnapshot>('/api/lives', { method: 'POST', body: JSON.stringify(payload) });
 }
@@ -147,4 +170,16 @@ export function getTimeline(lifeId: string) {
 
 export function getReport(lifeId: string) {
   return request<LifeReport>(`/api/lives/${lifeId}/report`);
+}
+
+export function getSharedLife(token: string) {
+  return publicRequest<PublicLifeSnapshot>(`/api/share/${token}`);
+}
+
+export function getSharedTimeline(token: string) {
+  return publicRequest<PublicTimelineResponse>(`/api/share/${token}/timeline`);
+}
+
+export function getSharedReport(token: string) {
+  return publicRequest<LifeReport>(`/api/share/${token}/report`);
 }

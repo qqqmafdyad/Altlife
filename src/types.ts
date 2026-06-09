@@ -21,6 +21,13 @@ export type LifeSummary = {
   created_at: string;
 };
 
+export type LifeShareInfo = {
+  token: string;
+  share_path: string;
+  created_at: string;
+  is_active: boolean;
+};
+
 export type LifeCreate = {
   name: string;
   birth_year: number;
@@ -102,6 +109,15 @@ export type LifeSnapshot = {
   current_turn: AnnualTurn | null;
 };
 
+export type PublicAnnualTurn = Omit<AnnualTurn, 'life_id' | 'hidden_state'>;
+
+export type PublicLife = Omit<Life, 'hidden_state'>;
+
+export type PublicLifeSnapshot = {
+  life: PublicLife;
+  current_turn: PublicAnnualTurn | null;
+};
+
 export type CustomChoicePreview = {
   accepted: boolean;
   reason: string;
@@ -111,6 +127,12 @@ export type CustomChoicePreview = {
 export type TimelineResponse = {
   life: Life;
   turns: AnnualTurn[];
+  collapsed_branches: CollapsedBranch[];
+};
+
+export type PublicTimelineResponse = {
+  life: PublicLife;
+  turns: PublicAnnualTurn[];
   collapsed_branches: CollapsedBranch[];
 };
 

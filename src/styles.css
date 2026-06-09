@@ -285,15 +285,31 @@ nav {
   font-size: 14px;
 }
 
+.saved-life-card {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid #d4c6a9;
+  border-radius: 7px;
+  background: #f7f0e1;
+}
+
 .saved-life {
   height: auto;
-  min-height: 86px;
+  min-height: 76px;
   display: grid;
   gap: 3px;
   align-content: center;
   justify-items: start;
   text-align: left;
-  background: #f7f0e1;
+  background: transparent;
+  border-color: transparent;
+  padding: 6px;
+}
+
+.saved-life:hover:not(:disabled) {
+  border-color: #cbbf9f;
+  background: rgba(255, 248, 232, 0.58);
 }
 
 .saved-life span {
@@ -307,6 +323,39 @@ nav {
 
 .saved-life small {
   color: #77674f;
+}
+
+.share-mini {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.share-mini button {
+  min-height: 32px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgba(32, 36, 42, 0.06);
+  border-color: rgba(32, 36, 42, 0.18);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.share-mini button:only-child {
+  grid-column: 1 / -1;
+}
+
+.folder-card .share-mini {
+  margin-top: 8px;
+}
+
+.folder-card .share-mini button {
+  margin-top: 0;
+  background: rgba(48, 39, 25, 0.12);
+  border-color: rgba(48, 39, 25, 0.28);
 }
 
 label,
@@ -428,7 +477,8 @@ select {
 .preview,
 .death-card,
 .report-preview,
-.generation-stream {
+.generation-stream,
+.selected-choice {
   border: 1px solid #d4c6a9;
   background: rgba(250, 245, 234, 0.72);
   border-radius: 7px;
@@ -528,6 +578,31 @@ select {
 
 .choice-card button {
   margin-top: auto;
+}
+
+.shared-choices .choice-card button {
+  display: none;
+}
+
+.selected-choice {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  background: #efe3ca;
+}
+
+.selected-choice span {
+  width: fit-content;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #20242a;
+  color: #fff8e8;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.shared-shell .panel-head {
+  background: #28302f;
 }
 
 .choice-card.adventure > div:first-child span,

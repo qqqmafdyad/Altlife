@@ -75,6 +75,13 @@ class AuthResponse(BaseModel):
     user: UserProfile
 
 
+class LifeShareInfo(BaseModel):
+    token: str
+    share_path: str
+    created_at: str
+    is_active: bool
+
+
 class LifeSummary(BaseModel):
     id: str
     name: str
@@ -151,6 +158,44 @@ class Life(BaseModel):
 class LifeSnapshot(BaseModel):
     life: Life
     current_turn: AnnualTurn | None = None
+
+
+class PublicAnnualTurn(BaseModel):
+    id: str
+    year: int
+    age: int
+    public_state: dict[str, int]
+    world_news: list[NewsItem]
+    local_change: LocalChange
+    personal_event: str
+    choices: list[Choice]
+    selected_choice: Choice | None = None
+    applied_effect: dict[str, int] = Field(default_factory=dict)
+    collapsed_branches: list[CollapsedBranch] = Field(default_factory=list)
+    premonition: str | None = None
+
+
+class PublicLife(BaseModel):
+    id: str
+    profile: LifeCreate
+    current_year: int
+    age: int
+    is_alive: bool
+    public_state: dict[str, int]
+    death_year: int | None = None
+    death_cause: str | None = None
+    epitaph: str | None = None
+
+
+class PublicLifeSnapshot(BaseModel):
+    life: PublicLife
+    current_turn: PublicAnnualTurn | None = None
+
+
+class PublicTimelineResponse(BaseModel):
+    life: PublicLife
+    turns: list[PublicAnnualTurn]
+    collapsed_branches: list[CollapsedBranch]
 
 
 class ChoiceSubmit(BaseModel):

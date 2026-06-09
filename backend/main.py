@@ -25,8 +25,13 @@ from .models import (
     Life,
     LifeCreate,
     LifeReport,
+    LifeShareInfo,
     LifeSnapshot,
     LifeSummary,
+    PublicAnnualTurn,
+    PublicLife,
+    PublicLifeSnapshot,
+    PublicTimelineResponse,
     TimelineResponse,
     UserLogin,
     UserProfile,
@@ -37,6 +42,7 @@ from .state import advance_life, build_report, create_life, generate_turn
 SESSION_COOKIE = "altlife_session"
 SESSION_DAYS = 30
 PASSWORD_ITERATIONS = 210_000
+SHARE_PATH_PREFIX = "/share"
 
 app = FastAPI(title="AltLife API")
 app.add_middleware(
@@ -125,6 +131,49 @@ def load_life_for_user(life_id: str, user: dict) -> Life:
 
 def load_turns(life_id: str) -> list[AnnualTurn]:
     return [AnnualTurn.model_validate(item) for item in store.list_turns(life_id)]
+
+
+def share_info(share: dict) -> LifeShareInfo:
+    return LifeShareInfo(
+        token=share["token"],
+        share_path=f"{SHARE_PATH_PREFIX}/{share['token']}",
+        created_at=share["created_at"],
+        is_active=share.get("revoked_at") is None,
+    )
+
+
+def public_life(life: Life) -> PublicLife:
+    return PublicLife.model_validate(life.model_dump(exclude={"hidden_state"}))
+
+
+def public_turn(turn: AnnualTurn) -> PublicAnnualTurn:
+    return PublicAnnualTurn.model_validate(turn.model_dump(exclude={"life_id", "hidden_state"}))
+
+
+def public_snapshot(life: Life) -> PublicLifeSnapshot:
+    latest = store.latest_turn(life.id)
+    return PublicLifeSnapshot(
+        life=public_life(life),
+        current_turn=public_turn(AnnualTurn.model_validate(latest)) if latest else None,
+    )
+
+
+def public_timeline(life: Life) -> PublicTimelineResponse:
+    turns = load_turns(life.id)
+    return PublicTimelineResponse(
+        life=public_life(life),
+        turns=[public_turn(turn) for turn in turns],
+        collapsed_branches=[branch for turn in turns for branch in turn.collapsed_branches],
+    )
+
+
+def load_shared_life(token: str) -> Life:
+    share = store.get_share_by_token(token)
+    if not share:
+        raise HTTPException(status_code=404, detail="Share link not found")
+    life = load_life_or_404(share["life_id"])
+    store.touch_life_share(token)
+    return life
 
 
 def stream_event(kind: str, payload: object) -> str:
@@ -260,6 +309,50 @@ def me(user: dict = Depends(require_user)) -> AuthResponse:
 @app.get("/api/me/lives", response_model=list[LifeSummary])
 def my_lives(user: dict = Depends(require_user)) -> list[LifeSummary]:
     return [LifeSummary.model_validate(item) for item in store.list_life_summaries(user["id"])]
+
+
+@app.get("/api/me/lives/{life_id}/share", response_model=LifeShareInfo | None)
+def get_share(life_id: str, user: dict = Depends(require_user)) -> LifeShareInfo | None:
+    load_life_for_user(life_id, user)
+    share = store.get_life_share(user["id"], life_id)
+    return share_info(share) if share else None
+
+
+@app.post("/api/me/lives/{life_id}/share", response_model=LifeShareInfo)
+def create_share(life_id: str, user: dict = Depends(require_user)) -> LifeShareInfo:
+    load_life_for_user(life_id, user)
+    share = store.create_life_share(secrets.token_urlsafe(24), user["id"], life_id)
+    return share_info(share)
+
+
+@app.delete("/api/me/lives/{life_id}/share")
+def revoke_share(life_id: str, user: dict = Depends(require_user)) -> dict[str, bool]:
+    load_life_for_user(life_id, user)
+    store.revoke_life_share(user["id"], life_id)
+    return {"ok": True}
+
+
+@app.get("/api/share/{token}", response_model=PublicLifeSnapshot)
+def get_shared_life(token: str) -> PublicLifeSnapshot:
+    return public_snapshot(load_shared_life(token))
+
+
+@app.get("/api/share/{token}/timeline", response_model=PublicTimelineResponse)
+def get_shared_timeline(token: str) -> PublicTimelineResponse:
+    return public_timeline(load_shared_life(token))
+
+
+@app.get("/api/share/{token}/report", response_model=LifeReport)
+def get_shared_report(token: str) -> LifeReport:
+    life = load_shared_life(token)
+    existing = store.get_report(life.id)
+    if existing:
+        return LifeReport.model_validate(existing)
+    if life.is_alive:
+        raise HTTPException(status_code=409, detail="Life is still alive")
+    result = build_report(life, load_turns(life.id))
+    store.save_report(life.id, result.model_dump())
+    return result
 
 
 @app.post("/api/lives", response_model=LifeSnapshot)

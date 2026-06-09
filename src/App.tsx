@@ -1,7 +1,7 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react';
-import { Archive, BookOpen, ChevronRight, Download, FileSearch, HeartPulse, LogOut, RotateCcw, Search, Settings, X } from 'lucide-react';
-import { commitCustomChoiceStream, createLifeStream, getLife, getMe, getReport, getTimeline, listMyLives, login, logout, parseCustomChoice, register, submitChoiceStream } from './api';
-import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, LifeSummary, TimelineResponse, UserProfile } from './types';
+import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, LogOut, RotateCcw, Search, Settings, Share2, Trash2, X } from 'lucide-react';
+import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listMyLives, login, logout, parseCustomChoice, register, revokeLifeShare, submitChoiceStream } from './api';
+import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -48,6 +48,7 @@ const chips = {
 };
 
 type View = 'create' | 'year' | 'timeline' | 'death' | 'report';
+type SharedView = 'year' | 'timeline' | 'death' | 'report';
 
 type GenerationDraft = {
   news: { category?: string; title?: string; summary?: string }[];
@@ -148,6 +149,7 @@ function extractGenerationDraft(buffer: string): GenerationDraft {
 }
 
 function App() {
+  const shareToken = window.location.pathname.match(/^\/share\/([^/]+)$/)?.[1] ?? null;
   const [user, setUser] = useState<UserProfile | null>(null);
   const [savedLives, setSavedLives] = useState<LifeSummary[]>([]);
   const [authLoading, setAuthLoading] = useState(true);
@@ -155,12 +157,27 @@ function App() {
   const [view, setView] = useState<View>('create');
   const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
   const [report, setReport] = useState<LifeReport | null>(null);
+  const [sharedSnapshot, setSharedSnapshot] = useState<PublicLifeSnapshot | null>(null);
+  const [sharedTimeline, setSharedTimeline] = useState<PublicTimelineResponse | null>(null);
+  const [sharedReport, setSharedReport] = useState<LifeReport | null>(null);
+  const [sharedView, setSharedView] = useState<SharedView>('year');
+  const [shareLinks, setShareLinks] = useState<Record<string, LifeShareInfo | null>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState('');
   const [streamBuffer, setStreamBuffer] = useState('');
 
   useEffect(() => {
+    if (shareToken) {
+      getSharedLife(shareToken)
+        .then((result) => {
+          setSharedSnapshot(result);
+          setSharedView(result.life.is_alive ? 'year' : 'death');
+        })
+        .catch((err) => setError(err instanceof Error ? err.message : '分享链接无法打开'))
+        .finally(() => setAuthLoading(false));
+      return;
+    }
     getMe()
       .then((result) => {
         setUser(result.user);
@@ -168,7 +185,7 @@ function App() {
       })
       .catch(() => setUser(null))
       .finally(() => setAuthLoading(false));
-  }, []);
+  }, [shareToken]);
 
   function resetStream(status = '') {
     setStreamStatus(status);
@@ -185,6 +202,14 @@ function App() {
   async function refreshLives() {
     const lives = await listMyLives();
     setSavedLives(lives);
+    const entries = await Promise.all(lives.map(async (life) => {
+      try {
+        return [life.id, await getLifeShare(life.id)] as const;
+      } catch {
+        return [life.id, null] as const;
+      }
+    }));
+    setShareLinks(Object.fromEntries(entries));
     return lives;
   }
 
@@ -232,6 +257,44 @@ function App() {
       setReport(null);
       setView(result.life.is_alive ? 'year' : 'death');
       resetStream();
+      if (shareLinks[lifeId] === undefined) {
+        getLifeShare(lifeId)
+          .then((share) => setShareLinks((prev) => ({ ...prev, [lifeId]: share })))
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  async function onCreateShare(lifeId: string) {
+    const result = await guarded(() => createLifeShare(lifeId));
+    if (result) setShareLinks((prev) => ({ ...prev, [lifeId]: result }));
+  }
+
+  async function onRevokeShare(lifeId: string) {
+    const result = await guarded(() => revokeLifeShare(lifeId));
+    if (result) setShareLinks((prev) => ({ ...prev, [lifeId]: null }));
+  }
+
+  async function copyShareLink(share: LifeShareInfo) {
+    const url = new URL(share.share_path, window.location.origin).toString();
+    await navigator.clipboard.writeText(url);
+  }
+
+  async function openSharedTimeline() {
+    if (!shareToken) return;
+    const result = await guarded(() => getSharedTimeline(shareToken));
+    if (result) {
+      setSharedTimeline(result);
+      setSharedView('timeline');
+    }
+  }
+
+  async function openSharedReport() {
+    if (!shareToken) return;
+    const result = await guarded(() => getSharedReport(shareToken));
+    if (result) {
+      setSharedReport(result);
+      setSharedView('report');
     }
   }
 
@@ -295,6 +358,40 @@ function App() {
 
   const navDisabled = !snapshot;
 
+  if (shareToken) {
+    return (
+      <main className="shell shared-shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <h1>AltLife</h1>
+            <p>共享人生档案</p>
+            <span>{sharedSnapshot ? `${sharedSnapshot.life.profile.name} · ${sharedSnapshot.life.profile.birth_year}` : '正在读取分享链接'}</span>
+          </div>
+          <nav>
+            <NavButton number="01" active={sharedView === 'year'} disabled={!sharedSnapshot?.current_turn} onClick={() => setSharedView('year')}>当前年份</NavButton>
+            <NavButton number="02" active={sharedView === 'timeline'} disabled={!sharedSnapshot} onClick={openSharedTimeline}>时间线</NavButton>
+            <NavButton number="03" active={sharedView === 'death'} disabled={!sharedSnapshot || sharedSnapshot.life.is_alive} onClick={() => setSharedView('death')}>死亡结算</NavButton>
+            <NavButton number="04" active={sharedView === 'report'} disabled={!sharedSnapshot || sharedSnapshot.life.is_alive} onClick={openSharedReport}>报告</NavButton>
+          </nav>
+          <div className="folder-card">
+            <Share2 size={28} />
+            <strong>SHARED DOSSIER</strong>
+            <small>{sharedSnapshot ? sharedSnapshot.life.id.slice(0, 8).toUpperCase() : '读取中'}</small>
+          </div>
+        </aside>
+        <section className="workspace">
+          {error && <div className="error-banner">{error}</div>}
+          {authLoading && <EmptyState icon={<Archive />} text="正在读取分享档案" action="等待" onAction={() => undefined} />}
+          {!authLoading && !sharedSnapshot && !error && <EmptyState icon={<Archive />} text="分享档案不存在" action="返回首页" onAction={() => { window.location.href = '/'; }} />}
+          {sharedView === 'year' && sharedSnapshot?.current_turn && <SharedAnnualView turn={sharedSnapshot.current_turn} onTimeline={openSharedTimeline} />}
+          {sharedView === 'timeline' && <PublicTimelinePanel timeline={sharedTimeline} onLoad={openSharedTimeline} />}
+          {sharedView === 'death' && sharedSnapshot && <SharedDeathPanel snapshot={sharedSnapshot} onReport={openSharedReport} />}
+          {sharedView === 'report' && <ReportPanel report={sharedReport} onLoad={openSharedReport} />}
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="shell">
       <aside className="sidebar">
@@ -314,6 +411,7 @@ function App() {
           <Archive size={28} />
           <strong>ALT-LIFE DOSSIER</strong>
           <small>{snapshot ? snapshot.life.id.slice(0, 8).toUpperCase() : '未建档'}</small>
+          {user && snapshot && <ShareMiniControls lifeId={snapshot.life.id} share={shareLinks[snapshot.life.id]} busy={busy} onCreate={onCreateShare} onRevoke={onRevokeShare} onCopy={copyShareLink} />}
           {user && <button onClick={onLogout} disabled={busy}><LogOut size={16} />退出账户</button>}
         </div>
       </aside>
@@ -322,7 +420,7 @@ function App() {
         {error && <div className="error-banner">{error}</div>}
         {authLoading && <EmptyState icon={<Archive />} text="正在读取账户档案" action="等待" onAction={() => undefined} />}
         {!authLoading && !user && <AuthPanel busy={busy} onSubmit={onAuth} />}
-        {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} savedLives={savedLives} onLoadLife={onLoadLife} />}
+        {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} savedLives={savedLives} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={copyShareLink} />}
         {user && view === 'year' && snapshot?.current_turn && (
           <AnnualChoice turn={snapshot.current_turn} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} onChoice={onChoice} onParseCustom={(text) => parseCustomChoice(snapshot.life.id, text)} onCustomCommit={onCustomCommit} onTimeline={openTimeline} />
         )}
@@ -358,7 +456,7 @@ function AuthPanel({ busy, onSubmit }: { busy: boolean; onSubmit: (action: 'logi
   );
 }
 
-function CreateLife({ onSubmit, busy, streamStatus, streamBuffer, savedLives, onLoadLife }: { onSubmit: (profile: LifeCreate) => void; busy: boolean; streamStatus: string; streamBuffer: string; savedLives: LifeSummary[]; onLoadLife: (lifeId: string) => void }) {
+function CreateLife({ onSubmit, busy, streamStatus, streamBuffer, savedLives, shareLinks, onLoadLife, onCreateShare, onRevokeShare, onCopyShare }: { onSubmit: (profile: LifeCreate) => void; busy: boolean; streamStatus: string; streamBuffer: string; savedLives: LifeSummary[]; shareLinks: Record<string, LifeShareInfo | null>; onLoadLife: (lifeId: string) => void; onCreateShare: (lifeId: string) => void; onRevokeShare: (lifeId: string) => void; onCopyShare: (share: LifeShareInfo) => void }) {
   const [profile, setProfile] = useState<LifeCreate>(defaultProfile);
   function set<K extends keyof LifeCreate>(key: K, value: LifeCreate[K]) {
     setProfile((prev) => ({ ...prev, [key]: value }));
@@ -387,14 +485,14 @@ function CreateLife({ onSubmit, busy, streamStatus, streamBuffer, savedLives, on
           <Select label="人生难度" value={profile.difficulty} onChange={(value) => set('difficulty', value as LifeCreate['difficulty'])} options={[['easy', '低'], ['normal', '普通'], ['hard', '高']]} />
           <button className="primary wide" disabled={busy}>{busy ? '建档中...' : '开始人生'}</button>
         </form>
-        <SavedLives lives={savedLives} busy={busy} onLoadLife={onLoadLife} />
+        <SavedLives lives={savedLives} busy={busy} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={onCopyShare} />
       </div>
       <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="create" />
     </Panel>
   );
 }
 
-function SavedLives({ lives, busy, onLoadLife }: { lives: LifeSummary[]; busy: boolean; onLoadLife: (lifeId: string) => void }) {
+function SavedLives({ lives, busy, shareLinks, onLoadLife, onCreateShare, onRevokeShare, onCopyShare }: { lives: LifeSummary[]; busy: boolean; shareLinks: Record<string, LifeShareInfo | null>; onLoadLife: (lifeId: string) => void; onCreateShare: (lifeId: string) => void; onRevokeShare: (lifeId: string) => void; onCopyShare: (share: LifeShareInfo) => void }) {
   return (
     <aside className="saved-lives">
       <div>
@@ -403,13 +501,29 @@ function SavedLives({ lives, busy, onLoadLife }: { lives: LifeSummary[]; busy: b
       </div>
       {lives.length === 0 && <p>暂无保存的人生档案。</p>}
       {lives.map((life) => (
-        <button key={life.id} type="button" className="saved-life" disabled={busy} onClick={() => onLoadLife(life.id)}>
-          <span>{life.id.slice(0, 8).toUpperCase()}</span>
-          <strong>{life.name}</strong>
-          <small>{life.birth_year} - {life.current_year} · {life.age}岁 · {life.is_alive ? '进行中' : '已结案'}</small>
-        </button>
+        <article key={life.id} className="saved-life-card">
+          <button type="button" className="saved-life" disabled={busy} onClick={() => onLoadLife(life.id)}>
+            <span>{life.id.slice(0, 8).toUpperCase()}</span>
+            <strong>{life.name}</strong>
+            <small>{life.birth_year} - {life.current_year} · {life.age}岁 · {life.is_alive ? '进行中' : '已结案'}</small>
+          </button>
+          <ShareMiniControls lifeId={life.id} share={shareLinks[life.id]} busy={busy} onCreate={onCreateShare} onRevoke={onRevokeShare} onCopy={onCopyShare} />
+        </article>
       ))}
     </aside>
+  );
+}
+
+function ShareMiniControls({ lifeId, share, busy, onCreate, onRevoke, onCopy }: { lifeId: string; share?: LifeShareInfo | null; busy: boolean; onCreate: (lifeId: string) => void; onRevoke: (lifeId: string) => void; onCopy: (share: LifeShareInfo) => void }) {
+  const hasShare = Boolean(share?.is_active);
+  return (
+    <div className="share-mini">
+      <button type="button" title={hasShare ? '复制分享链接' : '生成分享链接'} disabled={busy} onClick={() => hasShare && share ? onCopy(share) : onCreate(lifeId)}>
+        {hasShare ? <Clipboard size={15} /> : <Link2 size={15} />}
+        <span>{hasShare ? '复制链接' : '生成分享'}</span>
+      </button>
+      {hasShare && <button type="button" title="撤销分享链接" disabled={busy} onClick={() => onRevoke(lifeId)}><Trash2 size={15} /><span>撤销</span></button>}
+    </div>
   );
 }
 
@@ -465,6 +579,42 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
       </section>
     </div>
   );
+}
+
+function SharedAnnualView({ turn, onTimeline }: { turn: PublicAnnualTurn; onTimeline: () => void }) {
+  const [showStats, setShowStats] = useState(false);
+  const sortedStats = useMemo(() => Object.entries(turn.public_state), [turn.public_state]);
+
+  return (
+    <div className="year-grid shared-year-grid">
+      <section className="year-aside paper">
+        <div className="year-mark"><strong>{turn.year}年</strong><span>{turn.age}岁</span></div>
+        <div className="stats-list">{sortedStats.map(([key, value]) => <Stat key={key} label={attrLabels[key] ?? key} value={value} />)}</div>
+        <button className="ghost" onClick={onTimeline}><BookOpen size={16} />查看时间线</button>
+      </section>
+      <section className="paper year-main">
+        <div className="mobile-year-top"><button className="icon-back" aria-label="返回时间线" onClick={onTimeline}><ChevronRight size={20} /></button><div><strong>{turn.year}年 · 第{turn.age + 1}年</strong><span>{turn.age}岁</span></div><button className="icon-back" aria-label="查看属性" onClick={() => setShowStats(true)}><Settings size={18} /></button></div>
+        <header className="section-header"><span>共享档案</span><Share2 size={18} /></header>
+        <div className="news-list">{turn.world_news.map((news) => <article key={news.id} className="news"><b>{news.category}</b><strong>{news.title}</strong><p>{news.summary}</p></article>)}</div>
+        <article className="local-change"><h3>{turn.local_change.title}</h3><p>{turn.local_change.description}</p></article>
+        {turn.premonition && <div className="premonition"><HeartPulse size={18} />{turn.premonition}</div>}
+        <p className="personal-event">{turn.personal_event}</p>
+        {turn.selected_choice && <article className="selected-choice"><span>已选择</span><strong>{turn.selected_choice.title}</strong><p>{turn.selected_choice.description}</p><EffectList effect={turn.applied_effect} /></article>}
+        <h2>当年可选路径</h2>
+        <div className="choices-grid shared-choices">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled onChoose={() => undefined} />)}</div>
+        {showStats && <StatsSheet stats={sortedStats} onClose={() => setShowStats(false)} />}
+      </section>
+    </div>
+  );
+}
+
+function PublicTimelinePanel({ timeline, onLoad }: { timeline: PublicTimelineResponse | null; onLoad: () => void }) {
+  if (!timeline) return <EmptyState icon={<BookOpen />} text="共享时间线尚未载入" action="读取时间线" onAction={onLoad} />;
+  return <Panel eyebrow="02 时间线" title="共享人生时间线" subtitle="查看这份档案已经走过的年份。"><div className="timeline">{timeline.turns.map((turn) => <article key={turn.id} className={turn.selected_choice ? 'timeline-row done' : 'timeline-row'}><time>{turn.year}<small>{turn.age}岁</small></time><div><p>{turn.personal_event}</p>{turn.selected_choice && <strong>选择：{turn.selected_choice.title}</strong>}{turn.collapsed_branches.length > 0 && <span>{turn.collapsed_branches.length} 条坍缩分支</span>}</div></article>)}</div></Panel>;
+}
+
+function SharedDeathPanel({ snapshot, onReport }: { snapshot: PublicLifeSnapshot; onReport: () => void }) {
+  return <Panel eyebrow="03 死亡结算" title="共享人生结案" subtitle="这份人生档案已经抵达终点。"><div className="death-card"><div className="photo-stub" /><dl><dt>姓名</dt><dd>{snapshot.life.profile.name}</dd><dt>出生年份</dt><dd>{snapshot.life.profile.birth_year}</dd><dt>死亡年份</dt><dd>{snapshot.life.death_year}</dd><dt>享年</dt><dd>{snapshot.life.age}</dd><dt>死亡原因</dt><dd>{snapshot.life.death_cause}</dd></dl><blockquote>{snapshot.life.epitaph}</blockquote><div className="actions"><button className="primary" onClick={onReport}>查看完整报告</button></div></div></Panel>;
 }
 
 function GenerationStream({ status, buffer, active, mode }: { status: string; buffer: string; active: boolean; mode: 'create' | 'year' }) {
