@@ -1,5 +1,5 @@
 import { ReactNode, useMemo, useState } from 'react';
-import { Archive, BookOpen, Download, FileSearch, HeartPulse, RotateCcw, Search, Settings } from 'lucide-react';
+import { Archive, BookOpen, ChevronRight, Download, FileSearch, HeartPulse, RotateCcw, Search, Settings, X } from 'lucide-react';
 import { commitCustomChoiceStream, createLifeStream, getReport, getTimeline, parseCustomChoice, submitChoiceStream } from './api';
 import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, TimelineResponse } from './types';
 
@@ -247,11 +247,11 @@ function App() {
           <span>每一次选择，都会杀死一些你。</span>
         </div>
         <nav>
-          <NavButton number="01" active={view === 'create'} onClick={() => setView('create')}>创建人生页</NavButton>
-          <NavButton number="02" active={view === 'year'} disabled={navDisabled} onClick={() => setView('year')}>年度选择页</NavButton>
-          <NavButton number="03" active={view === 'timeline'} disabled={navDisabled} onClick={openTimeline}>人生时间线页</NavButton>
-          <NavButton number="04" active={view === 'death'} disabled={!snapshot || snapshot.life.is_alive} onClick={() => setView('death')}>死亡结算页</NavButton>
-          <NavButton number="05" active={view === 'report'} disabled={!snapshot || snapshot.life.is_alive} onClick={openReport}>报告导出页</NavButton>
+          <NavButton number="01" active={view === 'create'} onClick={() => setView('create')}>创建人生</NavButton>
+          <NavButton number="02" active={view === 'year'} disabled={navDisabled} onClick={() => setView('year')}>年度选择</NavButton>
+          <NavButton number="03" active={view === 'timeline'} disabled={navDisabled} onClick={openTimeline}>时间线</NavButton>
+          <NavButton number="04" active={view === 'death'} disabled={!snapshot || snapshot.life.is_alive} onClick={() => setView('death')}>死亡结算</NavButton>
+          <NavButton number="05" active={view === 'report'} disabled={!snapshot || snapshot.life.is_alive} onClick={openReport}>报告</NavButton>
         </nav>
         <div className="folder-card">
           <Archive size={28} />
@@ -292,7 +292,7 @@ function CreateLife({ onSubmit, busy, streamStatus, streamBuffer }: { onSubmit: 
   }
 
   return (
-    <Panel eyebrow="01 创建人生页" title="新建人生档案" subtitle="设定初始参数，生成你的第一年人生。">
+    <Panel eyebrow="01 创建人生" title="新建人生档案" subtitle="设定初始参数，生成你的第一年人生。">
       <form className="dossier-form" onSubmit={(event) => { event.preventDefault(); onSubmit(profile); }}>
         <label>档案姓名<input value={profile.name} onChange={(event) => set('name', event.target.value)} /></label>
         <label>出生年份<input type="number" value={profile.birth_year} onChange={(event) => set('birth_year', Number(event.target.value))} /></label>
@@ -323,6 +323,7 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
   const [customText, setCustomText] = useState('');
   const [preview, setPreview] = useState<CustomChoicePreview | null>(null);
   const [customBusy, setCustomBusy] = useState(false);
+  const [showStats, setShowStats] = useState(false);
   const sortedStats = useMemo(() => Object.entries(turn.public_state), [turn.public_state]);
 
   async function parse() {
@@ -343,6 +344,7 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
         <button className="ghost" onClick={onTimeline}><BookOpen size={16} />查看时间线</button>
       </section>
       <section className="paper year-main">
+        <div className="mobile-year-top"><button className="icon-back" aria-label="返回时间线" onClick={onTimeline}><ChevronRight size={20} /></button><div><strong>{turn.year}年 · 第{turn.age + 1}年</strong><span>{turn.age}岁</span></div><button className="icon-back" aria-label="查看属性" onClick={() => setShowStats(true)}><Settings size={18} /></button></div>
         <header className="section-header"><span>今年发生的事</span><Search size={18} /></header>
         <div className="news-list">{turn.world_news.map((news) => <article key={news.id} className="news"><b>{news.category}</b><strong>{news.title}</strong><p>{news.summary}</p></article>)}</div>
         <article className="local-change"><h3>{turn.local_change.title}</h3><p>{turn.local_change.description}</p></article>
@@ -357,6 +359,7 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
           <button onClick={parse} disabled={customBusy}>{customBusy ? '解析中' : '解析'}</button>
         </div>
         {preview && <div className="preview"><strong>{preview.accepted ? '可执行' : '不可执行'}</strong><p>{preview.reason}</p>{preview.choice && <ChoiceCard choice={preview.choice} disabled={busy} onChoose={() => onCustomCommit(preview.choice!)} />}</div>}
+        {showStats && <StatsSheet stats={sortedStats} onClose={() => setShowStats(false)} />}
       </section>
     </div>
   );
@@ -397,6 +400,10 @@ function GenerationStream({ status, buffer, active, mode }: { status: string; bu
   );
 }
 
+function StatsSheet({ stats, onClose }: { stats: [string, number][]; onClose: () => void }) {
+  return <div className="stats-sheet" role="dialog" aria-modal="true"><button className="sheet-scrim" aria-label="关闭属性详情" onClick={onClose} /><section className="sheet-panel paper"><header><h2>属性详情</h2><button aria-label="关闭属性详情" onClick={onClose}><X size={18} /></button></header><div className="sheet-tabs"><span className="active">公开属性</span><span>隐藏属性</span></div><div className="stats-list sheet-stats">{stats.map(([key, value]) => <Stat key={key} label={attrLabels[key] ?? key} value={value} />)}</div></section></div>;
+}
+
 function ChoiceCard({ choice, disabled, onChoose }: { choice: Choice; disabled: boolean; onChoose: () => void }) {
   return <article className={`choice-card ${choice.category}`}><div><span>{categoryLabels[choice.category]}</span><strong>{choice.title}</strong></div><p>{choice.description}</p><dl><dt>收益</dt><dd>{choice.potential_gain}</dd><dt>代价</dt><dd>{choice.potential_cost}</dd></dl><EffectList effect={choice.estimated_effect} /><button disabled={disabled} onClick={onChoose}>选择这条路</button></article>;
 }
@@ -411,17 +418,17 @@ function Stat({ label, value }: { label: string; value: number }) {
 
 function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null; onLoad: () => void }) {
   if (!timeline) return <EmptyState icon={<BookOpen />} text="时间线尚未载入" action="读取时间线" onAction={onLoad} />;
-  return <Panel eyebrow="03 人生时间线页" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <article key={turn.id} className={turn.selected_choice ? 'timeline-row done' : 'timeline-row'}><time>{turn.year}<small>{turn.age}岁</small></time><div><p>{turn.personal_event}</p>{turn.selected_choice && <strong>选择：{turn.selected_choice.title}</strong>}{turn.collapsed_branches.length > 0 && <span>{turn.collapsed_branches.length} 条坍缩分支</span>}</div></article>)}</div></Panel>;
+  return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <article key={turn.id} className={turn.selected_choice ? 'timeline-row done' : 'timeline-row'}><time>{turn.year}<small>{turn.age}岁</small></time><div><p>{turn.personal_event}</p>{turn.selected_choice && <strong>选择：{turn.selected_choice.title}</strong>}{turn.collapsed_branches.length > 0 && <span>{turn.collapsed_branches.length} 条坍缩分支</span>}</div></article>)}</div></Panel>;
 }
 
 function DeathPanel({ snapshot, onReport, onRestart }: { snapshot: LifeSnapshot; onReport: () => void; onRestart: () => void }) {
-  return <Panel eyebrow="04 死亡结算页" title="人生终结" subtitle="人生结案，生成终局报告。"><div className="death-card"><div className="photo-stub" /><dl><dt>姓名</dt><dd>{snapshot.life.profile.name}</dd><dt>出生年份</dt><dd>{snapshot.life.profile.birth_year}</dd><dt>死亡年份</dt><dd>{snapshot.life.death_year}</dd><dt>享年</dt><dd>{snapshot.life.age}</dd><dt>死亡原因</dt><dd>{snapshot.life.death_cause}</dd></dl><blockquote>{snapshot.life.epitaph}</blockquote><div className="actions"><button className="primary" onClick={onReport}>查看完整报告</button><button onClick={onRestart}><RotateCcw size={16} />重新开始人生</button></div></div></Panel>;
+  return <Panel eyebrow="04 死亡结算" title="人生终结" subtitle="人生结案，生成终局报告。"><div className="death-card"><div className="photo-stub" /><dl><dt>姓名</dt><dd>{snapshot.life.profile.name}</dd><dt>出生年份</dt><dd>{snapshot.life.profile.birth_year}</dd><dt>死亡年份</dt><dd>{snapshot.life.death_year}</dd><dt>享年</dt><dd>{snapshot.life.age}</dd><dt>死亡原因</dt><dd>{snapshot.life.death_cause}</dd></dl><blockquote>{snapshot.life.epitaph}</blockquote><div className="actions"><button className="primary" onClick={onReport}>查看完整报告</button><button onClick={onRestart}><RotateCcw size={16} />重新开始人生</button></div></div></Panel>;
 }
 
 function ReportPanel({ report, onLoad }: { report: LifeReport | null; onLoad: () => void }) {
   if (!report) return <EmptyState icon={<Download />} text="终局报告尚未生成" action="生成报告" onAction={onLoad} />;
   const jsonUrl = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
-  return <Panel eyebrow="05 报告导出页" title="人生档案报告" subtitle="导出并分享你的完整人生档案。"><div className="report-layout"><article className="report-body"><h3>人生概述</h3><p>{report.world_evaluation}</p><h3>人生关键词</h3><div className="tag-line">{report.keywords.map((keyword) => <span key={keyword}>{attrLabels[keyword] ?? keyword}</span>)}</div><ReportList title="主要成就" items={report.achievements} /><ReportList title="主要遗憾" items={report.regrets} /><ReportList title="重要转折点" items={report.turning_points} /><ReportList title="最重要的选择" items={report.most_important_choices} /><ReportList title="完整时间线" items={report.full_timeline} /></article><aside className="report-preview"><strong>AltLife</strong><span>人生档案报告</span><small>{report.birth_year}-{report.death_year}</small><blockquote>{report.epitaph}</blockquote><a className="primary download" href={jsonUrl} download="altlife-report.json"><Download size={16} />导出 JSON</a><button onClick={() => window.print()}>打印报告</button></aside></div></Panel>;
+  return <Panel eyebrow="05 报告" title="人生档案报告" subtitle="导出并分享你的完整人生档案。"><div className="report-layout"><article className="report-body"><h3>人生概述</h3><p>{report.world_evaluation}</p><h3>人生关键词</h3><div className="tag-line">{report.keywords.map((keyword) => <span key={keyword}>{attrLabels[keyword] ?? keyword}</span>)}</div><ReportList title="主要成就" items={report.achievements} /><ReportList title="主要遗憾" items={report.regrets} /><ReportList title="重要转折点" items={report.turning_points} /><ReportList title="最重要的选择" items={report.most_important_choices} /><ReportList title="完整时间线" items={report.full_timeline} /></article><aside className="report-preview"><strong>AltLife</strong><span>人生档案报告</span><small>{report.birth_year}-{report.death_year}</small><blockquote>{report.epitaph}</blockquote><a className="primary download" href={jsonUrl} download="altlife-report.json"><Download size={16} />导出 JSON</a><button onClick={() => window.print()}>打印报告</button></aside></div></Panel>;
 }
 
 function ReportList({ title, items }: { title: string; items: string[] }) {
