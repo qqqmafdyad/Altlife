@@ -1,7 +1,7 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react';
 import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, LogOut, RotateCcw, Search, Settings, Share2, Trash2, X } from 'lucide-react';
-import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listMyLives, login, logout, parseCustomChoice, register, revokeLifeShare, submitChoiceStream } from './api';
-import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse, UserProfile } from './types';
+import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listMyLives, login, logout, parseCustomChoice, register, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream } from './api';
+import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -27,6 +27,14 @@ const categoryLabels: Record<Choice['category'], string> = {
   self: '自我',
   black_swan: '黑天鹅'
 };
+
+const tierLabels: Record<ModelTier, string> = {
+  low: '低级',
+  mid: '中级',
+  high: '高级'
+};
+
+const tierOptions: ModelTier[] = ['low', 'mid', 'high'];
 
 const defaultProfile: LifeCreate = {
   name: '眠帆',
@@ -162,6 +170,7 @@ function App() {
   const [sharedReport, setSharedReport] = useState<LifeReport | null>(null);
   const [sharedView, setSharedView] = useState<SharedView>('year');
   const [shareLinks, setShareLinks] = useState<Record<string, LifeShareInfo | null>>({});
+  const [modelTier, setModelTier] = useState<ModelTierStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState('');
@@ -181,7 +190,7 @@ function App() {
     getMe()
       .then((result) => {
         setUser(result.user);
-        return refreshLives();
+        return Promise.all([refreshLives(), refreshModelTier()]);
       })
       .catch(() => setUser(null))
       .finally(() => setAuthLoading(false));
@@ -213,6 +222,21 @@ function App() {
     return lives;
   }
 
+  async function refreshModelTier() {
+    const status = await getModelTier();
+    setModelTier(status);
+    return status;
+  }
+
+  async function onModelTierChange(tier: ModelTier) {
+    const status = await guarded(() => saveModelTier(tier));
+    if (status) setModelTier(status);
+  }
+
+  async function refreshAfterGeneration() {
+    await Promise.all([refreshLives(), refreshModelTier()]);
+  }
+
   async function guarded<T>(action: () => Promise<T>): Promise<T | undefined> {
     setBusy(true);
     setError(null);
@@ -233,7 +257,7 @@ function App() {
       setTimeline(null);
       setReport(null);
       setView('create');
-      await refreshLives();
+      await refreshAfterGeneration();
     }
   }
 
@@ -245,6 +269,7 @@ function App() {
       setSnapshot(null);
       setTimeline(null);
       setReport(null);
+      setModelTier(null);
       setView('create');
     });
   }
@@ -306,7 +331,7 @@ function App() {
       setReport(null);
       setView('year');
       resetStream();
-      await refreshLives();
+      await refreshAfterGeneration();
     }
   }
 
@@ -320,7 +345,7 @@ function App() {
       if (result.life.is_alive) setView('year');
       else setView('death');
       resetStream();
-      await refreshLives();
+      await refreshAfterGeneration();
     }
   }
 
@@ -334,7 +359,7 @@ function App() {
       if (result.life.is_alive) setView('year');
       else setView('death');
       resetStream();
-      await refreshLives();
+      await refreshAfterGeneration();
     }
   }
 
@@ -418,11 +443,16 @@ function App() {
 
       <section className="workspace">
         {error && <div className="error-banner">{error}</div>}
+        {user && <ModelTierSwitcher status={modelTier} busy={busy} onChange={onModelTierChange} />}
         {authLoading && <EmptyState icon={<Archive />} text="正在读取账户档案" action="等待" onAction={() => undefined} />}
         {!authLoading && !user && <AuthPanel busy={busy} onSubmit={onAuth} />}
         {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} savedLives={savedLives} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={copyShareLink} />}
         {user && view === 'year' && snapshot?.current_turn && (
-          <AnnualChoice turn={snapshot.current_turn} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} onChoice={onChoice} onParseCustom={(text) => parseCustomChoice(snapshot.life.id, text)} onCustomCommit={onCustomCommit} onTimeline={openTimeline} />
+          <AnnualChoice turn={snapshot.current_turn} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} onChoice={onChoice} onParseCustom={async (text) => {
+            const preview = await parseCustomChoice(snapshot.life.id, text);
+            await refreshModelTier();
+            return preview;
+          }} onCustomCommit={onCustomCommit} onTimeline={openTimeline} />
         )}
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
@@ -434,6 +464,32 @@ function App() {
 
 function NavButton({ number, active, disabled, onClick, children }: { number: string; active: boolean; disabled?: boolean; onClick: () => void; children: string }) {
   return <button className={active ? 'nav-item active' : 'nav-item'} disabled={disabled} onClick={onClick}><span>{number}</span>{children}</button>;
+}
+
+function ModelTierSwitcher({ status, busy, onChange }: { status: ModelTierStatus | null; busy: boolean; onChange: (tier: ModelTier) => void }) {
+  const selected = status?.selected_tier ?? 'mid';
+  const remainingText = status ? `高级今日剩余 ${status.high_remaining}/${status.high_daily_limit}` : '正在读取模型级别';
+  const notice = status?.high_exhausted ? '高级额度已用完，已自动使用中级。' : remainingText;
+  return (
+    <section className="model-switcher" aria-label="模型级别">
+      <div className="model-switcher-head">
+        <span>模型级别</span>
+        <small>{notice}</small>
+      </div>
+      <div className="model-tier-options">
+        {tierOptions.map((tier) => {
+          const active = selected === tier;
+          const disabled = busy || !status || (tier === 'high' && status.high_exhausted);
+          return (
+            <button key={tier} type="button" className={active ? 'model-tier active' : 'model-tier'} disabled={disabled} onClick={() => onChange(tier)}>
+              <strong>{tierLabels[tier]}</strong>
+              {tier === 'mid' && <span>推荐</span>}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 function AuthPanel({ busy, onSubmit }: { busy: boolean; onSubmit: (action: 'login' | 'register', username: string, password: string) => Promise<void> }) {

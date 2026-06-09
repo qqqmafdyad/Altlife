@@ -50,6 +50,19 @@ CREATE TABLE IF NOT EXISTS life_shares (
   FOREIGN KEY(life_id) REFERENCES lives(id),
   FOREIGN KEY(user_id) REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS model_preferences (
+  user_id TEXT PRIMARY KEY,
+  tier TEXT NOT NULL DEFAULT 'mid',
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS model_usage (
+  user_id TEXT NOT NULL,
+  usage_date TEXT NOT NULL,
+  high_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(user_id, usage_date),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
 """
 
 
@@ -163,6 +176,48 @@ def list_life_summaries(user_id: str) -> list[dict[str, Any]]:
             }
         )
     return summaries
+
+
+def get_model_preference(user_id: str) -> str | None:
+    with connect() as conn:
+        row = conn.execute("SELECT tier FROM model_preferences WHERE user_id = ?", (user_id,)).fetchone()
+    return row["tier"] if row else None
+
+
+def set_model_preference(user_id: str, tier: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO model_preferences (user_id, tier, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET tier = excluded.tier, updated_at = CURRENT_TIMESTAMP
+            """,
+            (user_id, tier),
+        )
+
+
+def get_high_model_usage(user_id: str, usage_date: str) -> int:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT high_count FROM model_usage WHERE user_id = ? AND usage_date = ?",
+            (user_id, usage_date),
+        ).fetchone()
+    return int(row["high_count"]) if row else 0
+
+
+def increment_high_model_usage(user_id: str, usage_date: str) -> int:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO model_usage (user_id, usage_date, high_count) VALUES (?, ?, 1)
+            ON CONFLICT(user_id, usage_date) DO UPDATE SET high_count = high_count + 1
+            """,
+            (user_id, usage_date),
+        )
+        row = conn.execute(
+            "SELECT high_count FROM model_usage WHERE user_id = ? AND usage_date = ?",
+            (user_id, usage_date),
+        ).fetchone()
+    return int(row["high_count"])
 
 
 def get_life_share(user_id: str, life_id: str) -> dict[str, Any] | None:

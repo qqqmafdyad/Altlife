@@ -1,4 +1,4 @@
-import type { AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse } from './types';
+import type { AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -103,6 +103,14 @@ export function getMe() {
 
 export function listMyLives() {
   return request<LifeSummary[]>('/api/me/lives');
+}
+
+export function getModelTier() {
+  return request<ModelTierStatus>('/api/me/model-tier');
+}
+
+export function setModelTier(tier: ModelTier) {
+  return request<ModelTierStatus>('/api/me/model-tier', { method: 'PUT', body: JSON.stringify({ tier }) });
 }
 
 export function getLifeShare(lifeId: string) {

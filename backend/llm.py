@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-import os
 import random
 from typing import Any, Callable
 
+from .model_config import ModelTier, get_model_config
 from .models import Choice, Life, LocalChange, NewsItem
 
 NEWS_POOL = {
@@ -192,25 +192,23 @@ def _personal_event(life: Life, history: list[dict[str, Any]]) -> str:
     return "时间变得更安静，身体、记忆和关系成为每一年最重要的新闻。"
 
 
-def _openai_configured() -> bool:
-    return bool(os.getenv("OPENAI_API_KEY"))
-
-
-def _openai_client():
+def _openai_client(tier: ModelTier):
     import httpx
     from openai import AsyncOpenAI
 
+    config = get_model_config(tier)
     return AsyncOpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL", "https://rinkoai.com/v1"),
+        api_key=config.api_key,
+        base_url=config.base_url,
         http_client=httpx.AsyncClient(trust_env=False),
     )
 
 
-async def _stream_chat_json(messages: list[dict[str, str]], max_tokens: int, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
-    async with _openai_client() as client:
+async def _stream_chat_json(tier: ModelTier, messages: list[dict[str, str]], max_tokens: int, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
+    config = get_model_config(tier)
+    async with _openai_client(tier) as client:
         stream = await client.chat.completions.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-5.5"),
+            model=config.model,
             messages=messages,  # type: ignore[arg-type]
             max_tokens=max_tokens,
             temperature=0.8,
@@ -250,8 +248,8 @@ def _system_prompt() -> str:
 """.strip()
 
 
-async def generate_year(life: Life, history: list[dict[str, Any]], on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
-    if not _openai_configured():
+async def generate_year(life: Life, history: list[dict[str, Any]], model_tier: ModelTier, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
+    if not get_model_config(model_tier).configured:
         if on_chunk:
             on_chunk("使用本地生成器创建年度档案...")
         return fallback_year(life, history)
@@ -269,6 +267,7 @@ async def generate_year(life: Life, history: list[dict[str, Any]], on_chunk: Cal
             ],
         }
         result = await _stream_chat_json(
+            model_tier,
             [
                 {"role": "system", "content": _system_prompt()},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -281,8 +280,8 @@ async def generate_year(life: Life, history: list[dict[str, Any]], on_chunk: Cal
         return fallback_year(life, history)
 
 
-async def parse_custom_choice(life: Life, text: str) -> dict[str, Any]:
-    if _openai_configured():
+async def parse_custom_choice(life: Life, text: str, model_tier: ModelTier) -> dict[str, Any]:
+    if get_model_config(model_tier).configured:
         try:
             payload = {
                 "life": life.model_dump(),
@@ -296,6 +295,7 @@ async def parse_custom_choice(life: Life, text: str) -> dict[str, Any]:
                 ],
             }
             result = await _stream_chat_json(
+                model_tier,
                 [
                     {"role": "system", "content": _system_prompt()},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},

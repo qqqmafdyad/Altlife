@@ -4,7 +4,7 @@ import uuid
 from typing import Any, Callable
 
 from . import llm
-from .models import AnnualTurn, Choice, CollapsedBranch, Life, LifeCreate, LifeReport, PUBLIC_KEYS
+from .models import AnnualTurn, Choice, CollapsedBranch, Life, LifeCreate, LifeReport, ModelTier, PUBLIC_KEYS
 
 
 def clamp(value: int, low: int = 0, high: int = 100) -> int:
@@ -100,8 +100,8 @@ def create_life(profile: LifeCreate) -> Life:
     )
 
 
-async def generate_turn(life: Life, history: list[dict[str, Any]], on_chunk: Callable[[str], None] | None = None) -> AnnualTurn:
-    generated = await llm.generate_year(life, history, on_chunk=on_chunk)
+async def generate_turn(life: Life, history: list[dict[str, Any]], model_tier: ModelTier, on_chunk: Callable[[str], None] | None = None) -> AnnualTurn:
+    generated = await llm.generate_year(life, history, model_tier=model_tier, on_chunk=on_chunk)
     public = dict(life.public_state)
     hidden = dict(life.hidden_state)
     for news in generated["world_news"]:

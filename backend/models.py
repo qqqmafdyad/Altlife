@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+ModelTier = Literal["low", "mid", "high"]
+
 PublicKey = Literal[
     "health",
     "mental",
@@ -73,6 +75,19 @@ class UserProfile(BaseModel):
 
 class AuthResponse(BaseModel):
     user: UserProfile
+    session_token: str | None = None
+
+
+class ModelTierRequest(BaseModel):
+    tier: ModelTier
+
+
+class ModelTierStatus(BaseModel):
+    selected_tier: ModelTier
+    effective_tier: ModelTier
+    high_daily_limit: int
+    high_remaining: int
+    high_exhausted: bool
 
 
 class LifeShareInfo(BaseModel):

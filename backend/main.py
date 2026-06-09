@@ -9,11 +9,12 @@ import sqlite3
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from . import llm, store
+from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, ModelTier, normalize_model_tier
 from .models import (
     AnnualTurn,
     AuthResponse,
@@ -28,6 +29,8 @@ from .models import (
     LifeShareInfo,
     LifeSnapshot,
     LifeSummary,
+    ModelTierRequest,
+    ModelTierStatus,
     PublicAnnualTurn,
     PublicLife,
     PublicLifeSnapshot,
@@ -92,7 +95,7 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def set_session_cookie(response: Response, user_id: str) -> None:
+def set_session_cookie(response: Response, user_id: str) -> str:
     session_id = secrets.token_urlsafe(32)
     expires_at = datetime.now(UTC) + timedelta(days=SESSION_DAYS)
     store.save_session(session_id, user_id, expires_at.isoformat())
@@ -103,13 +106,22 @@ def set_session_cookie(response: Response, user_id: str) -> None:
         httponly=True,
         samesite="lax",
     )
+    return session_id
 
 
-def require_user(altlife_session: str | None = Cookie(default=None)) -> dict:
-    if not altlife_session:
+def require_user(
+    altlife_session: str | None = Cookie(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict:
+    session_id = altlife_session
+    if authorization:
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() == "bearer" and token:
+            session_id = token
+    if not session_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
     store.delete_expired_sessions(now_iso())
-    user = store.get_session_user(altlife_session, now_iso())
+    user = store.get_session_user(session_id, now_iso())
     if not user:
         raise HTTPException(status_code=401, detail="Session expired")
     return user
@@ -140,6 +152,40 @@ def share_info(share: dict) -> LifeShareInfo:
         created_at=share["created_at"],
         is_active=share.get("revoked_at") is None,
     )
+
+
+def today_key() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> ModelTierStatus:
+    selected = normalize_model_tier(store.get_model_preference(user["id"]))
+    used = store.get_high_model_usage(user["id"], today_key())
+    remaining = max(0, HIGH_TIER_DAILY_LIMIT - used)
+    if selected == "high" and remaining <= 0:
+        selected = DEFAULT_MODEL_TIER
+        store.set_model_preference(user["id"], selected)
+    return ModelTierStatus(
+        selected_tier=selected,
+        effective_tier=effective_tier or selected,
+        high_daily_limit=HIGH_TIER_DAILY_LIMIT,
+        high_remaining=remaining,
+        high_exhausted=remaining <= 0,
+    )
+
+
+def consume_model_tier(user: dict) -> ModelTier:
+    selected = normalize_model_tier(store.get_model_preference(user["id"]))
+    if selected != "high":
+        return selected
+    used = store.get_high_model_usage(user["id"], today_key())
+    if used >= HIGH_TIER_DAILY_LIMIT:
+        store.set_model_preference(user["id"], DEFAULT_MODEL_TIER)
+        return DEFAULT_MODEL_TIER
+    new_used = store.increment_high_model_usage(user["id"], today_key())
+    if new_used >= HIGH_TIER_DAILY_LIMIT:
+        store.set_model_preference(user["id"], DEFAULT_MODEL_TIER)
+    return "high"
 
 
 def public_life(life: Life) -> PublicLife:
@@ -214,7 +260,8 @@ def streaming_response(producer) -> StreamingResponse:
 
 async def create_snapshot(profile: LifeCreate, user: dict, on_chunk=None) -> LifeSnapshot:
     life = create_life(profile)
-    turn = await generate_turn(life, [], on_chunk=on_chunk)
+    model_tier = consume_model_tier(user)
+    turn = await generate_turn(life, [], model_tier=model_tier, on_chunk=on_chunk)
     store.save_life(life.model_dump(), user_id=user["id"])
     store.save_turn(turn.model_dump())
     return LifeSnapshot(life=life, current_turn=turn)
@@ -234,7 +281,8 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, o
     life, completed_turn = advance_life(life, turn, selected)
     store.save_turn(completed_turn.model_dump())
     if life.is_alive:
-        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], on_chunk=on_chunk)
+        model_tier = consume_model_tier(user)
+        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=model_tier, on_chunk=on_chunk)
         store.save_turn(next_turn.model_dump())
     else:
         next_turn = completed_turn
@@ -257,7 +305,8 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
     life, completed_turn = advance_life(life, turn, custom)
     store.save_turn(completed_turn.model_dump())
     if life.is_alive:
-        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], on_chunk=on_chunk)
+        model_tier = consume_model_tier(user)
+        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=model_tier, on_chunk=on_chunk)
         store.save_turn(next_turn.model_dump())
     else:
         next_turn = completed_turn
@@ -280,8 +329,8 @@ def register(body: UserRegister, response: Response) -> AuthResponse:
     saved = store.get_user(user["id"])
     if not saved:
         raise HTTPException(status_code=500, detail="User creation failed")
-    set_session_cookie(response, saved["id"])
-    return AuthResponse(user=user_profile(saved))
+    session_token = set_session_cookie(response, saved["id"])
+    return AuthResponse(user=user_profile(saved), session_token=session_token)
 
 
 @app.post("/api/auth/login", response_model=AuthResponse)
@@ -289,14 +338,23 @@ def login(body: UserLogin, response: Response) -> AuthResponse:
     user = store.get_user_by_username(body.username.strip().lower())
     if not user or not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid username or password")
-    set_session_cookie(response, user["id"])
-    return AuthResponse(user=user_profile(user))
+    session_token = set_session_cookie(response, user["id"])
+    return AuthResponse(user=user_profile(user), session_token=session_token)
 
 
 @app.post("/api/auth/logout")
-def logout(response: Response, altlife_session: str | None = Cookie(default=None)) -> dict[str, bool]:
-    if altlife_session:
-        store.delete_session(altlife_session)
+def logout(
+    response: Response,
+    altlife_session: str | None = Cookie(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, bool]:
+    session_id = altlife_session
+    if authorization:
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() == "bearer" and token:
+            session_id = token
+    if session_id:
+        store.delete_session(session_id)
     response.delete_cookie(SESSION_COOKIE)
     return {"ok": True}
 
@@ -309,6 +367,20 @@ def me(user: dict = Depends(require_user)) -> AuthResponse:
 @app.get("/api/me/lives", response_model=list[LifeSummary])
 def my_lives(user: dict = Depends(require_user)) -> list[LifeSummary]:
     return [LifeSummary.model_validate(item) for item in store.list_life_summaries(user["id"])]
+
+
+@app.get("/api/me/model-tier", response_model=ModelTierStatus)
+def get_model_tier(user: dict = Depends(require_user)) -> ModelTierStatus:
+    return model_tier_status(user)
+
+
+@app.put("/api/me/model-tier", response_model=ModelTierStatus)
+def set_model_tier(body: ModelTierRequest, user: dict = Depends(require_user)) -> ModelTierStatus:
+    tier = normalize_model_tier(body.tier)
+    if tier == "high" and store.get_high_model_usage(user["id"], today_key()) >= HIGH_TIER_DAILY_LIMIT:
+        tier = DEFAULT_MODEL_TIER
+    store.set_model_preference(user["id"], tier)
+    return model_tier_status(user)
 
 
 @app.get("/api/me/lives/{life_id}/share", response_model=LifeShareInfo | None)
@@ -385,7 +457,8 @@ async def submit_choice_stream(life_id: str, body: ChoiceSubmit, user: dict = De
 @app.post("/api/lives/{life_id}/custom-choice", response_model=CustomChoicePreview)
 async def custom_choice(life_id: str, body: CustomChoiceRequest, user: dict = Depends(require_user)) -> CustomChoicePreview:
     life = load_life_for_user(life_id, user)
-    result = await llm.parse_custom_choice(life, body.text)
+    model_tier = consume_model_tier(user)
+    result = await llm.parse_custom_choice(life, body.text, model_tier=model_tier)
     return CustomChoicePreview.model_validate(result)
 
 

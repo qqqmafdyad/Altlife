@@ -1,5 +1,6 @@
 export type PublicState = Record<string, number>;
 export type HiddenState = Record<string, number>;
+export type ModelTier = 'low' | 'mid' | 'high';
 
 export type UserProfile = {
   id: string;
@@ -26,6 +27,14 @@ export type LifeShareInfo = {
   share_path: string;
   created_at: string;
   is_active: boolean;
+};
+
+export type ModelTierStatus = {
+  selected_tier: ModelTier;
+  effective_tier: ModelTier;
+  high_daily_limit: number;
+  high_remaining: number;
+  high_exhausted: boolean;
 };
 
 export type LifeCreate = {
