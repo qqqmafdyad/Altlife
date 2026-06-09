@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+PublicKey = Literal[
+    "health",
+    "mental",
+    "wealth",
+    "education",
+    "career",
+    "social",
+    "family",
+    "reputation",
+    "creativity",
+    "discipline",
+    "freedom",
+    "regret",
+    "risk",
+]
+
+HiddenKey = Literal["luck", "loneliness", "ambition", "worldInstability", "deathRisk"]
+ChoiceCategory = Literal["stable", "adventure", "avoidance", "relationship", "self", "black_swan"]
+NewsCategory = Literal["technology", "economy", "war", "disease", "policy", "culture", "disaster", "education"]
+
+PUBLIC_KEYS: list[str] = [
+    "health",
+    "mental",
+    "wealth",
+    "education",
+    "career",
+    "social",
+    "family",
+    "reputation",
+    "creativity",
+    "discipline",
+    "freedom",
+    "regret",
+    "risk",
+]
+HIDDEN_KEYS: list[str] = ["luck", "loneliness", "ambition", "worldInstability", "deathRisk"]
+
+
+class LifeCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=32)
+    birth_year: int = Field(ge=1900, le=2050)
+    birth_place: str = Field(min_length=1, max_length=80)
+    family_economy: Literal["poor", "ordinary", "comfortable", "wealthy"]
+    family_relationship: Literal["distant", "average", "warm", "tense"]
+    personality: list[str] = Field(min_length=1, max_length=4)
+    talents: list[str] = Field(min_length=1, max_length=4)
+    weaknesses: list[str] = Field(min_length=1, max_length=4)
+    world_style: Literal["realistic", "accelerated", "turbulent", "gentle"]
+    difficulty: Literal["easy", "normal", "hard"]
+
+
+class NewsItem(BaseModel):
+    id: str
+    category: NewsCategory
+    title: str
+    summary: str
+    effect: dict[str, int] = Field(default_factory=dict)
+
+
+class LocalChange(BaseModel):
+    title: str
+    description: str
+    effect: dict[str, int] = Field(default_factory=dict)
+
+
+class Choice(BaseModel):
+    id: str
+    category: ChoiceCategory
+    title: str
+    description: str
+    potential_gain: str
+    potential_cost: str
+    estimated_effect: dict[str, int]
+    risk_level: int = Field(ge=0, le=100)
+    requires: str | None = None
+
+
+class CollapsedBranch(BaseModel):
+    year: int
+    age: int
+    choice: Choice
+    brief_report: str
+
+
+class AnnualTurn(BaseModel):
+    id: str
+    life_id: str
+    year: int
+    age: int
+    public_state: dict[str, int]
+    hidden_state: dict[str, int]
+    world_news: list[NewsItem]
+    local_change: LocalChange
+    personal_event: str
+    choices: list[Choice]
+    selected_choice: Choice | None = None
+    applied_effect: dict[str, int] = Field(default_factory=dict)
+    collapsed_branches: list[CollapsedBranch] = Field(default_factory=list)
+    premonition: str | None = None
+
+
+class Life(BaseModel):
+    id: str
+    profile: LifeCreate
+    current_year: int
+    age: int
+    is_alive: bool
+    public_state: dict[str, int]
+    hidden_state: dict[str, int]
+    death_year: int | None = None
+    death_cause: str | None = None
+    epitaph: str | None = None
+
+
+class LifeSnapshot(BaseModel):
+    life: Life
+    current_turn: AnnualTurn | None = None
+
+
+class ChoiceSubmit(BaseModel):
+    choice_id: str
+
+
+class CustomChoiceRequest(BaseModel):
+    text: str = Field(min_length=2, max_length=300)
+
+
+class CustomChoicePreview(BaseModel):
+    accepted: bool
+    reason: str
+    choice: Choice | None = None
+
+
+class CustomChoiceCommit(BaseModel):
+    choice: Choice
+
+
+class TimelineResponse(BaseModel):
+    life: Life
+    turns: list[AnnualTurn]
+    collapsed_branches: list[CollapsedBranch]
+
+
+class LifeReport(BaseModel):
+    life_id: str
+    birth_year: int
+    death_year: int
+    age_at_death: int
+    death_cause: str
+    keywords: list[str]
+    achievements: list[str]
+    regrets: list[str]
+    turning_points: list[str]
+    most_important_choices: list[str]
+    unchosen_branches: list[CollapsedBranch]
+    world_evaluation: str
+    epitaph: str
+    full_timeline: list[str]

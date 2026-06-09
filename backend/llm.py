@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+import json
+import os
+import random
+from typing import Any, Callable
+
+from .models import Choice, Life, LocalChange, NewsItem
+
+NEWS_POOL = {
+    "technology": ["新型自动化工具进入民用市场", "远程协作平台改变了学习和工作", "廉价智能设备开始普及"],
+    "economy": ["全球经济进入缓慢复苏期", "就业市场竞争加剧", "本地创业潮带动小型机会"],
+    "war": ["边境冲突牵动国际局势", "区域紧张推高了生活成本", "和平谈判释放谨慎乐观信号"],
+    "disease": ["季节性传染病让公共卫生承压", "心理健康议题进入公共讨论", "社区医疗资源扩容"],
+    "policy": ["教育补贴政策开始试点", "住房与就业政策出现调整", "地方政府推动技能培训"],
+    "culture": ["独立创作平台吸引年轻人", "复古文化重新流行", "公共讨论更重视个人选择"],
+    "disaster": ["极端天气造成短期供应波动", "城市更新项目提升基础设施", "自然灾害促使社区互助升温"],
+    "education": ["在线教育价格下降", "职业教育获得更多认可", "升学压力继续提前化"],
+}
+
+CATEGORY_EFFECTS = {
+    "technology": {"education": 2, "creativity": 1, "freedom": 1},
+    "economy": {"wealth": -1, "career": 1, "risk": 1},
+    "war": {"mental": -2, "risk": 2, "worldInstability": 3},
+    "disease": {"health": -2, "mental": -1, "deathRisk": 1},
+    "policy": {"education": 1, "career": 1, "reputation": 1},
+    "culture": {"creativity": 2, "social": 1, "freedom": 1},
+    "disaster": {"health": -1, "wealth": -1, "risk": 2},
+    "education": {"education": 2, "discipline": 1},
+}
+
+CHOICE_TEMPLATES = [
+    ("stable", "稳住节奏", "把注意力放在眼前可控的小事上，积累一点可靠的秩序。", "纪律和稳定上升", "自由和新鲜感下降", {"discipline": 5, "mental": 2, "freedom": -2, "regret": -1}, 18),
+    ("adventure", "追逐机会", "接受一个不确定但有吸引力的机会，让生活偏离原来的轨道。", "事业、财富或创造力可能提升", "健康和风险承压", {"career": 5, "wealth": 3, "creativity": 2, "risk": 6, "health": -2}, 55),
+    ("avoidance", "暂时逃开", "把困难推迟一年，换来喘息，但问题不会凭空消失。", "精神压力短期下降", "遗憾和风险累积", {"mental": 4, "regret": 5, "discipline": -4, "risk": 2}, 38),
+    ("relationship", "靠近某个人", "把时间交给一段关系、家庭或朋友，尝试修补一种连接。", "社交和家庭改善", "个人自由被压缩", {"social": 5, "family": 4, "mental": 2, "freedom": -3}, 26),
+    ("self", "向内重塑", "学习、创作或训练某种能力，把一年变成自我更新的档案页。", "教育、创造力和纪律提升", "财富增长较慢", {"education": 4, "creativity": 4, "discipline": 3, "wealth": -2}, 24),
+    ("black_swan", "押注黑天鹅", "选择一条几乎没人理解的岔路，它可能成为传奇，也可能留下伤口。", "大幅改变人生轨迹", "高风险且代价不可预测", {"freedom": 8, "creativity": 6, "wealth": 4, "risk": 12, "mental": -4}, 78),
+]
+
+YEAR_SCHEMA_HINT = {
+    "world_news": [
+        {
+            "id": "N2031-1",
+            "category": "technology|economy|war|disease|policy|culture|disaster|education",
+            "title": "string",
+            "summary": "string",
+            "effect": {"education": 1, "risk": -1},
+        }
+    ],
+    "local_change": {"title": "string", "description": "string", "effect": {"career": 1}},
+    "personal_event": "string",
+    "choices": [
+        {
+            "id": "C1",
+            "category": "stable|adventure|avoidance|relationship|self|black_swan",
+            "title": "string",
+            "description": "string",
+            "potential_gain": "string",
+            "potential_cost": "string",
+            "estimated_effect": {"mental": 2, "risk": 3},
+            "risk_level": 35,
+            "requires": None,
+        }
+    ],
+}
+
+CUSTOM_SCHEMA_HINT = {
+    "accepted": True,
+    "reason": "string",
+    "choice": {
+        "id": "CUSTOM",
+        "category": "stable|adventure|avoidance|relationship|self|black_swan",
+        "title": "string",
+        "description": "string",
+        "potential_gain": "string",
+        "potential_cost": "string",
+        "estimated_effect": {"freedom": 2, "risk": 3},
+        "risk_level": 40,
+        "requires": "string or null",
+    },
+}
+
+
+def _seed(life: Life, salt: str) -> random.Random:
+    key = f"{life.id}:{life.current_year}:{life.age}:{salt}"
+    return random.Random(key)
+
+
+def fallback_year(life: Life, history: list[dict[str, Any]]) -> dict[str, Any]:
+    rng = _seed(life, "year")
+    categories = rng.sample(list(NEWS_POOL.keys()), k=rng.randint(1, 3))
+    news = []
+    for index, category in enumerate(categories, start=1):
+        title = rng.choice(NEWS_POOL[category])
+        news.append(
+            NewsItem(
+                id=f"N{life.current_year}-{index}",
+                category=category,  # type: ignore[arg-type]
+                title=title,
+                summary=_news_summary(category, life),
+                effect=CATEGORY_EFFECTS[category],
+            ).model_dump()
+        )
+
+    local_effect = _local_effect(life)
+    local_change = {
+        "title": _local_title(life),
+        "description": _local_description(life),
+        "effect": local_effect,
+    }
+
+    choices = []
+    for index, template in enumerate(CHOICE_TEMPLATES, start=1):
+        category, title, description, gain, cost, effect, risk = template
+        adjusted = dict(effect)
+        if life.age < 12:
+            adjusted["education"] = adjusted.get("education", 0) + 2
+            adjusted["family"] = adjusted.get("family", 0) + 1
+        if life.age > 55:
+            adjusted["health"] = adjusted.get("health", 0) - 2
+            adjusted["regret"] = adjusted.get("regret", 0) - 1
+        choices.append(
+            Choice(
+                id=f"C{index}",
+                category=category,  # type: ignore[arg-type]
+                title=title,
+                description=description,
+                potential_gain=gain,
+                potential_cost=cost,
+                estimated_effect=adjusted,
+                risk_level=min(100, risk + max(0, life.hidden_state.get("worldInstability", 0) - 50) // 3),
+            ).model_dump()
+        )
+
+    rng.shuffle(choices)
+    return {
+        "world_news": news,
+        "local_change": local_change,
+        "personal_event": _personal_event(life, history),
+        "choices": choices[: rng.randint(4, 6)],
+    }
+
+
+def _news_summary(category: str, life: Life) -> str:
+    if category in {"economy", "policy", "education"}:
+        return f"{life.profile.birth_place} 的家庭开始重新计算机会成本，年轻人的路径变得更依赖选择。"
+    if category in {"war", "disease", "disaster"}:
+        return "不确定感渗入日常生活，人们更谨慎地安排健康、迁移和储蓄。"
+    return "新的公共话题改变了人们对成功、自由和关系的想象。"
+
+
+def _local_title(life: Life) -> str:
+    if life.age < 7:
+        return "家庭气候塑形"
+    if life.age < 18:
+        return "学校与同辈压力增加"
+    if life.age < 30:
+        return "城市机会与身份焦虑并存"
+    if life.age < 55:
+        return "责任网络逐渐变重"
+    return "身体提醒生活开始收束"
+
+
+def _local_description(life: Life) -> str:
+    return f"在 {life.profile.birth_place}，今年的环境让你的选择更像一份被盖章的档案：留下痕迹，也关闭别的可能。"
+
+
+def _local_effect(life: Life) -> dict[str, int]:
+    if life.age < 18:
+        return {"education": 2, "family": 1, "freedom": -1}
+    if life.age < 35:
+        return {"career": 1, "social": 1, "mental": -1}
+    if life.age < 60:
+        return {"family": 1, "discipline": 1, "freedom": -1}
+    return {"health": -2, "regret": -1, "mental": 1}
+
+
+def _personal_event(life: Life, history: list[dict[str, Any]]) -> str:
+    if life.age == 0:
+        return f"你出生在 {life.profile.birth_place}，家庭的经济状况与亲密程度成为人生最早的底色。"
+    if life.age < 7:
+        return "你开始从大人的语气里学习世界的边界，也第一次意识到被偏爱或被忽视的差别。"
+    if life.age < 18:
+        return "成绩、朋友和家庭期待同时挤进你的日程，一些微小选择开始改变自我叙事。"
+    if life.age < 30:
+        return "你在身份、收入和亲密关系之间摇摆，开始为自己的选择承担真实后果。"
+    if life.age < 50:
+        return "生活把更多人放进你的责任清单，也把一些年轻时的岔路悄悄合上。"
+    if life.age < 70:
+        return "你开始衡量哪些东西值得继续追，哪些东西只能作为遗憾被保存。"
+    return "时间变得更安静，身体、记忆和关系成为每一年最重要的新闻。"
+
+
+def _openai_configured() -> bool:
+    return bool(os.getenv("OPENAI_API_KEY"))
+
+
+def _openai_client():
+    import httpx
+    from openai import AsyncOpenAI
+
+    return AsyncOpenAI(
+        api_key=os.getenv("OPENAI_API_KEY"),
+        base_url=os.getenv("OPENAI_BASE_URL", "https://rinkoai.com/v1"),
+        http_client=httpx.AsyncClient(trust_env=False),
+    )
+
+
+async def _stream_chat_json(messages: list[dict[str, str]], max_tokens: int, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
+    async with _openai_client() as client:
+        stream = await client.chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-5.5"),
+            messages=messages,  # type: ignore[arg-type]
+            max_tokens=max_tokens,
+            temperature=0.8,
+            stream=True,
+            response_format={"type": "json_object"},
+        )
+        chunks: list[str] = []
+        async for event in stream:
+            delta = event.choices[0].delta.content
+            if delta:
+                chunks.append(delta)
+                if on_chunk:
+                    on_chunk(delta)
+    return json.loads("".join(chunks))
+
+
+def _normalize_year(data: dict[str, Any]) -> dict[str, Any]:
+    news = [NewsItem.model_validate(item).model_dump() for item in data["world_news"]]
+    local_change = LocalChange.model_validate(data["local_change"]).model_dump()
+    choices = [Choice.model_validate(item).model_dump() for item in data["choices"]]
+    if not 1 <= len(news) <= 3 or not 4 <= len(choices) <= 6:
+        raise ValueError("LLM output count is outside the expected range")
+    return {
+        "world_news": news,
+        "local_change": local_change,
+        "personal_event": str(data["personal_event"]),
+        "choices": choices,
+    }
+
+
+def _system_prompt() -> str:
+    return """
+你是 AltLife / 平行人生模拟器的叙事引擎。只输出合法 JSON，不要 Markdown。
+应用程序掌握数值状态、死亡判定、年份推进和最终报告；你只负责叙事、新闻和选择候选。
+所有数值 effect 必须小而具体，通常在 -8 到 +8 之间；risk_level 是 0 到 100。
+选择必须有真实代价，不允许全是正收益。不要让角色无预兆随机死亡。
+""".strip()
+
+
+async def generate_year(life: Life, history: list[dict[str, Any]], on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
+    if not _openai_configured():
+        if on_chunk:
+            on_chunk("使用本地生成器创建年度档案...")
+        return fallback_year(life, history)
+    try:
+        payload = {
+            "life": life.model_dump(),
+            "recent_history": history[-5:],
+            "required_schema": YEAR_SCHEMA_HINT,
+            "rules": [
+                "Generate 1-3 world_news items.",
+                "Generate one local_change and one personal_event.",
+                "Generate 4-6 choices covering stable, adventure, avoidance, relationship, self, black_swan where appropriate.",
+                "Choice ids must be C1, C2, C3...",
+                "Use Chinese narrative text.",
+            ],
+        }
+        result = await _stream_chat_json(
+            [
+                {"role": "system", "content": _system_prompt()},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ],
+            max_tokens=2600,
+            on_chunk=on_chunk,
+        )
+        return _normalize_year(result)
+    except Exception:
+        return fallback_year(life, history)
+
+
+async def parse_custom_choice(life: Life, text: str) -> dict[str, Any]:
+    if _openai_configured():
+        try:
+            payload = {
+                "life": life.model_dump(),
+                "custom_choice_text": text,
+                "required_schema": CUSTOM_SCHEMA_HINT,
+                "rules": [
+                    "Reject choices that do not match age, resources, health, family situation, or social environment.",
+                    "If accepted, return a normalized choice with id CUSTOM.",
+                    "Use small estimated_effect values and a realistic risk_level.",
+                    "Use Chinese text.",
+                ],
+            }
+            result = await _stream_chat_json(
+                [
+                    {"role": "system", "content": _system_prompt()},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ],
+                max_tokens=1200,
+            )
+            if not result.get("accepted"):
+                return {"accepted": False, "reason": result.get("reason", "这个选择暂时不可执行。"), "choice": None}
+            choice = Choice.model_validate(result["choice"])
+            return {"accepted": True, "reason": result.get("reason", "这个选择与当前阶段基本相容。"), "choice": choice.model_dump()}
+        except Exception:
+            pass
+
+    lowered = text.lower()
+    if life.age < 12 and any(word in lowered for word in ["创业", "结婚", "买房", "工作"]):
+        return {"accepted": False, "reason": "这个选择不符合当前年龄能掌握的资源。", "choice": None}
+    risk = 45
+    effect = {"freedom": 3, "creativity": 2, "risk": 3, "mental": -1}
+    category = "self"
+    if any(word in text for word in ["辞职", "远方", "创业", "冒险"]):
+        category = "adventure"
+        risk = 66
+        effect.update({"career": 4, "wealth": -3, "risk": 8})
+    if any(word in text for word in ["朋友", "家人", "恋人", "关系"]):
+        category = "relationship"
+        risk = 28
+        effect.update({"social": 5, "family": 3, "freedom": -2})
+    choice = Choice(
+        id="CUSTOM",
+        category=category,  # type: ignore[arg-type]
+        title=text[:18],
+        description=f"你决定：{text}",
+        potential_gain="这条路更贴近你的主观意愿，可能打开非标准分支。",
+        potential_cost="缺少外部验证，代价会更依赖当前资源和时代环境。",
+        estimated_effect=effect,
+        risk_level=risk,
+        requires="由自定义选择解析生成",
+    )
+    return {"accepted": True, "reason": "这个选择与当前阶段基本相容。", "choice": choice.model_dump()}

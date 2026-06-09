@@ -1,0 +1,439 @@
+import { ReactNode, useMemo, useState } from 'react';
+import { Archive, BookOpen, Download, FileSearch, HeartPulse, RotateCcw, Search, Settings } from 'lucide-react';
+import { commitCustomChoiceStream, createLifeStream, getReport, getTimeline, parseCustomChoice, submitChoiceStream } from './api';
+import type { AnnualTurn, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, TimelineResponse } from './types';
+
+const attrLabels: Record<string, string> = {
+  health: '健康',
+  mental: '精神',
+  wealth: '财富',
+  education: '教育',
+  career: '事业',
+  social: '社交',
+  family: '家庭',
+  reputation: '声誉',
+  creativity: '创造力',
+  discipline: '纪律',
+  freedom: '自由',
+  regret: '遗憾',
+  risk: '风险'
+};
+
+const categoryLabels: Record<Choice['category'], string> = {
+  stable: '稳定',
+  adventure: '冒险',
+  avoidance: '逃避',
+  relationship: '关系',
+  self: '自我',
+  black_swan: '黑天鹅'
+};
+
+const defaultProfile: LifeCreate = {
+  name: '眠帆',
+  birth_year: 2005,
+  birth_place: '普通小城市',
+  family_economy: 'ordinary',
+  family_relationship: 'average',
+  personality: ['稳妥'],
+  talents: ['想象力'],
+  weaknesses: ['拖延'],
+  world_style: 'realistic',
+  difficulty: 'normal'
+};
+
+const chips = {
+  personality: ['稳妥', '好奇', '敏感', '理性', '乐观', '孤僻'],
+  talents: ['想象力', '逻辑', '学习', '运动', '表达', '耐力'],
+  weaknesses: ['拖延', '冲动', '孤独', '敏感', '社交迟钝', '摇摆']
+};
+
+type View = 'create' | 'year' | 'timeline' | 'death' | 'report';
+
+type GenerationDraft = {
+  news: { category?: string; title?: string; summary?: string }[];
+  localChange?: { title?: string; description?: string };
+  personalEvent?: string;
+  choices: { category?: Choice['category']; title?: string; description?: string; gain?: string; cost?: string }[];
+};
+
+function extractStringValue(source: string, key: string, startAt = 0): { value: string; end: number } | null {
+  const keyIndex = source.indexOf(`"${key}"`, startAt);
+  if (keyIndex < 0) return null;
+  const colonIndex = source.indexOf(':', keyIndex);
+  if (colonIndex < 0) return null;
+  const quoteIndex = source.indexOf('"', colonIndex + 1);
+  if (quoteIndex < 0) return null;
+  let value = '';
+  let escaping = false;
+  for (let index = quoteIndex + 1; index < source.length; index += 1) {
+    const char = source[index];
+    if (escaping) {
+      value += char === 'n' ? ' ' : char;
+      escaping = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaping = true;
+      continue;
+    }
+    if (char === '"') return { value, end: index + 1 };
+    value += char;
+  }
+  return value ? { value, end: source.length } : null;
+}
+
+function extractObjects(source: string, arrayKey: string, limit: number) {
+  const arrayIndex = source.indexOf(`"${arrayKey}"`);
+  if (arrayIndex < 0) return [];
+  const arrayStart = source.indexOf('[', arrayIndex);
+  if (arrayStart < 0) return [];
+  const objects: string[] = [];
+  let depth = 0;
+  let objectStart = -1;
+  let inString = false;
+  let escaping = false;
+  for (let index = arrayStart + 1; index < source.length && objects.length < limit; index += 1) {
+    const char = source[index];
+    if (escaping) {
+      escaping = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaping = true;
+      continue;
+    }
+    if (char === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (char === '{') {
+      if (depth === 0) objectStart = index;
+      depth += 1;
+    }
+    if (char === '}') {
+      depth -= 1;
+      if (depth === 0 && objectStart >= 0) objects.push(source.slice(objectStart, index + 1));
+    }
+    if (char === ']' && depth === 0) break;
+  }
+  if (depth > 0 && objectStart >= 0 && objects.length < limit) objects.push(source.slice(objectStart));
+  return objects;
+}
+
+function extractGenerationDraft(buffer: string): GenerationDraft {
+  const news = extractObjects(buffer, 'world_news', 3).map((item) => ({
+    category: extractStringValue(item, 'category')?.value,
+    title: extractStringValue(item, 'title')?.value,
+    summary: extractStringValue(item, 'summary')?.value
+  }));
+  const localIndex = buffer.indexOf('"local_change"');
+  const localSource = localIndex >= 0 ? buffer.slice(localIndex) : '';
+  const choices = extractObjects(buffer, 'choices', 6).map((item) => ({
+    category: extractStringValue(item, 'category')?.value as Choice['category'] | undefined,
+    title: extractStringValue(item, 'title')?.value,
+    description: extractStringValue(item, 'description')?.value,
+    gain: extractStringValue(item, 'potential_gain')?.value,
+    cost: extractStringValue(item, 'potential_cost')?.value
+  }));
+  return {
+    news,
+    localChange: localSource ? {
+      title: extractStringValue(localSource, 'title')?.value,
+      description: extractStringValue(localSource, 'description')?.value
+    } : undefined,
+    personalEvent: extractStringValue(buffer, 'personal_event')?.value,
+    choices
+  };
+}
+
+function App() {
+  const [snapshot, setSnapshot] = useState<LifeSnapshot | null>(null);
+  const [view, setView] = useState<View>('create');
+  const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
+  const [report, setReport] = useState<LifeReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [streamStatus, setStreamStatus] = useState('');
+  const [streamBuffer, setStreamBuffer] = useState('');
+
+  function resetStream(status = '') {
+    setStreamStatus(status);
+    setStreamBuffer('');
+  }
+
+  function streamHandlers() {
+    return {
+      onStatus: setStreamStatus,
+      onChunk: (chunk: string) => setStreamBuffer((prev) => `${prev}${chunk}`)
+    };
+  }
+
+  async function guarded<T>(action: () => Promise<T>): Promise<T | undefined> {
+    setBusy(true);
+    setError(null);
+    try {
+      return await action();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '未知错误');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onCreated(profile: LifeCreate) {
+    const result = await guarded(() => createLifeStream(profile, streamHandlers()));
+    if (result) {
+      setSnapshot(result);
+      setTimeline(null);
+      setReport(null);
+      setView('year');
+      resetStream();
+    }
+  }
+
+  async function onChoice(choice: Choice) {
+    if (!snapshot) return;
+    resetStream(`正在推演“${choice.title}”之后的一年...`);
+    const result = await guarded(() => submitChoiceStream(snapshot.life.id, choice.id, streamHandlers()));
+    if (result) {
+      setSnapshot(result);
+      setTimeline(null);
+      if (result.life.is_alive) setView('year');
+      else setView('death');
+      resetStream();
+    }
+  }
+
+  async function onCustomCommit(choice: Choice) {
+    if (!snapshot) return;
+    resetStream(`正在推演自定义选择“${choice.title}”...`);
+    const result = await guarded(() => commitCustomChoiceStream(snapshot.life.id, choice, streamHandlers()));
+    if (result) {
+      setSnapshot(result);
+      setTimeline(null);
+      if (result.life.is_alive) setView('year');
+      else setView('death');
+      resetStream();
+    }
+  }
+
+  async function openTimeline() {
+    if (!snapshot) return;
+    const result = await guarded(() => getTimeline(snapshot.life.id));
+    if (result) {
+      setTimeline(result);
+      setView('timeline');
+    }
+  }
+
+  async function openReport() {
+    if (!snapshot) return;
+    const result = await guarded(() => getReport(snapshot.life.id));
+    if (result) {
+      setReport(result);
+      setView('report');
+    }
+  }
+
+  const navDisabled = !snapshot;
+
+  return (
+    <main className="shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <h1>AltLife</h1>
+          <p>平行人生模拟器</p>
+          <span>每一次选择，都会杀死一些你。</span>
+        </div>
+        <nav>
+          <NavButton number="01" active={view === 'create'} onClick={() => setView('create')}>创建人生页</NavButton>
+          <NavButton number="02" active={view === 'year'} disabled={navDisabled} onClick={() => setView('year')}>年度选择页</NavButton>
+          <NavButton number="03" active={view === 'timeline'} disabled={navDisabled} onClick={openTimeline}>人生时间线页</NavButton>
+          <NavButton number="04" active={view === 'death'} disabled={!snapshot || snapshot.life.is_alive} onClick={() => setView('death')}>死亡结算页</NavButton>
+          <NavButton number="05" active={view === 'report'} disabled={!snapshot || snapshot.life.is_alive} onClick={openReport}>报告导出页</NavButton>
+        </nav>
+        <div className="folder-card">
+          <Archive size={28} />
+          <strong>ALT-LIFE DOSSIER</strong>
+          <small>{snapshot ? snapshot.life.id.slice(0, 8).toUpperCase() : '未建档'}</small>
+        </div>
+      </aside>
+
+      <section className="workspace">
+        {error && <div className="error-banner">{error}</div>}
+        {view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} />}
+        {view === 'year' && snapshot?.current_turn && (
+          <AnnualChoice turn={snapshot.current_turn} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} onChoice={onChoice} onParseCustom={(text) => parseCustomChoice(snapshot.life.id, text)} onCustomCommit={onCustomCommit} onTimeline={openTimeline} />
+        )}
+        {view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
+        {view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
+        {view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
+      </section>
+    </main>
+  );
+}
+
+function NavButton({ number, active, disabled, onClick, children }: { number: string; active: boolean; disabled?: boolean; onClick: () => void; children: string }) {
+  return <button className={active ? 'nav-item active' : 'nav-item'} disabled={disabled} onClick={onClick}><span>{number}</span>{children}</button>;
+}
+
+function CreateLife({ onSubmit, busy, streamStatus, streamBuffer }: { onSubmit: (profile: LifeCreate) => void; busy: boolean; streamStatus: string; streamBuffer: string }) {
+  const [profile, setProfile] = useState<LifeCreate>(defaultProfile);
+  function set<K extends keyof LifeCreate>(key: K, value: LifeCreate[K]) {
+    setProfile((prev) => ({ ...prev, [key]: value }));
+  }
+  function toggle(key: 'personality' | 'talents' | 'weaknesses', value: string) {
+    setProfile((prev) => {
+      const exists = prev[key].includes(value);
+      const next = exists ? prev[key].filter((item) => item !== value) : [...prev[key], value].slice(0, 4);
+      return { ...prev, [key]: next.length ? next : [value] };
+    });
+  }
+
+  return (
+    <Panel eyebrow="01 创建人生页" title="新建人生档案" subtitle="设定初始参数，生成你的第一年人生。">
+      <form className="dossier-form" onSubmit={(event) => { event.preventDefault(); onSubmit(profile); }}>
+        <label>档案姓名<input value={profile.name} onChange={(event) => set('name', event.target.value)} /></label>
+        <label>出生年份<input type="number" value={profile.birth_year} onChange={(event) => set('birth_year', Number(event.target.value))} /></label>
+        <label className="wide">出生地<input value={profile.birth_place} onChange={(event) => set('birth_place', event.target.value)} /></label>
+        <Select label="家庭经济状况" value={profile.family_economy} onChange={(value) => set('family_economy', value as LifeCreate['family_economy'])} options={[['poor', '贫困'], ['ordinary', '普通'], ['comfortable', '富裕'], ['wealthy', '非常富裕']]} />
+        <Select label="家庭关系" value={profile.family_relationship} onChange={(value) => set('family_relationship', value as LifeCreate['family_relationship'])} options={[['distant', '疏远'], ['average', '一般'], ['warm', '和谐'], ['tense', '紧张']]} />
+        <ChipGroup title="初始性格" values={chips.personality} selected={profile.personality} onToggle={(value) => toggle('personality', value)} />
+        <ChipGroup title="天赋" values={chips.talents} selected={profile.talents} onToggle={(value) => toggle('talents', value)} />
+        <ChipGroup title="弱点" values={chips.weaknesses} selected={profile.weaknesses} onToggle={(value) => toggle('weaknesses', value)} />
+        <Select label="世界风格" value={profile.world_style} onChange={(value) => set('world_style', value as LifeCreate['world_style'])} options={[['realistic', '现实主义'], ['accelerated', '加速时代'], ['turbulent', '动荡时代'], ['gentle', '温和世界']]} />
+        <Select label="人生难度" value={profile.difficulty} onChange={(value) => set('difficulty', value as LifeCreate['difficulty'])} options={[['easy', '低'], ['normal', '普通'], ['hard', '高']]} />
+        <button className="primary wide" disabled={busy}>{busy ? '建档中...' : '开始人生'}</button>
+      </form>
+      <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="create" />
+    </Panel>
+  );
+}
+
+function Select({ label, value, onChange, options }: { label: string; value: string; onChange: (value: string) => void; options: [string, string][] }) {
+  return <label>{label}<select value={value} onChange={(event) => onChange(event.target.value)}>{options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}</select></label>;
+}
+
+function ChipGroup({ title, values, selected, onToggle }: { title: string; values: string[]; selected: string[]; onToggle: (value: string) => void }) {
+  return <div className="chip-group wide"><span>{title}</span><div>{values.map((value) => <button type="button" className={selected.includes(value) ? 'chip selected' : 'chip'} key={value} onClick={() => onToggle(value)}>{value}</button>)}</div></div>;
+}
+
+function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onParseCustom, onCustomCommit, onTimeline }: { turn: AnnualTurn; busy: boolean; streamStatus: string; streamBuffer: string; onChoice: (choice: Choice) => void; onParseCustom: (text: string) => Promise<CustomChoicePreview>; onCustomCommit: (choice: Choice) => void; onTimeline: () => void }) {
+  const [customText, setCustomText] = useState('');
+  const [preview, setPreview] = useState<CustomChoicePreview | null>(null);
+  const [customBusy, setCustomBusy] = useState(false);
+  const sortedStats = useMemo(() => Object.entries(turn.public_state), [turn.public_state]);
+
+  async function parse() {
+    if (!customText.trim()) return;
+    setCustomBusy(true);
+    try {
+      setPreview(await onParseCustom(customText));
+    } finally {
+      setCustomBusy(false);
+    }
+  }
+
+  return (
+    <div className="year-grid">
+      <section className="year-aside paper">
+        <div className="year-mark"><strong>{turn.year}年</strong><span>{turn.age}岁</span></div>
+        <div className="stats-list">{sortedStats.map(([key, value]) => <Stat key={key} label={attrLabels[key] ?? key} value={value} />)}</div>
+        <button className="ghost" onClick={onTimeline}><BookOpen size={16} />查看时间线</button>
+      </section>
+      <section className="paper year-main">
+        <header className="section-header"><span>今年发生的事</span><Search size={18} /></header>
+        <div className="news-list">{turn.world_news.map((news) => <article key={news.id} className="news"><b>{news.category}</b><strong>{news.title}</strong><p>{news.summary}</p></article>)}</div>
+        <article className="local-change"><h3>{turn.local_change.title}</h3><p>{turn.local_change.description}</p></article>
+        {turn.premonition && <div className="premonition"><HeartPulse size={18} />{turn.premonition}</div>}
+        <p className="personal-event">{turn.personal_event}</p>
+        <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="year" />
+        <h2>你的选择</h2>
+        <div className="choices-grid">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled={busy} onChoose={() => onChoice(choice)} />)}</div>
+        <div className="custom-box">
+          <FileSearch size={18} />
+          <input value={customText} onChange={(event) => setCustomText(event.target.value)} placeholder="输入自定义选择，例如：离开家乡去学习电影剪辑" />
+          <button onClick={parse} disabled={customBusy}>{customBusy ? '解析中' : '解析'}</button>
+        </div>
+        {preview && <div className="preview"><strong>{preview.accepted ? '可执行' : '不可执行'}</strong><p>{preview.reason}</p>{preview.choice && <ChoiceCard choice={preview.choice} disabled={busy} onChoose={() => onCustomCommit(preview.choice!)} />}</div>}
+      </section>
+    </div>
+  );
+}
+
+function GenerationStream({ status, buffer, active, mode }: { status: string; buffer: string; active: boolean; mode: 'create' | 'year' }) {
+  if (!active) return null;
+  const draft = extractGenerationDraft(buffer);
+  const news = draft.news.length ? draft.news : [{}, {}, {}];
+  const choices = draft.choices.length ? draft.choices : [{}, {}, {}];
+  return (
+    <section className="generation-stream">
+      <div className="generation-head"><span>生成中</span><strong>{status || '正在整理人生档案...'}</strong></div>
+      <header className="section-header"><span>{mode === 'create' ? '第一年正在形成' : '下一年正在形成'}</span><Search size={18} /></header>
+      <div className="news-list generation-news">
+        {news.slice(0, 3).map((item, index) => (
+          <article key={`draft-news-${index}`} className="news growing-card">
+            <b>{item.category || '新闻'}</b>
+            <strong>{item.title || '正在生成新闻标题...'}</strong>
+            <p>{item.summary || '世界线索正在写入档案。'}</p>
+          </article>
+        ))}
+      </div>
+      <article className="local-change growing-card"><h3>{draft.localChange?.title || '本地环境正在变化...'}</h3><p>{draft.localChange?.description || '城市、家庭和时代的压力正在汇入这一年。'}</p></article>
+      <p className="personal-event growing-card">{draft.personalEvent || '个人事件正在生成...'}</p>
+      <h2>你的选择正在展开</h2>
+      <div className="choices-grid">
+        {choices.slice(0, 6).map((choice, index) => (
+          <article key={`draft-choice-${index}`} className={`choice-card growing-card ${choice.category ?? 'stable'}`}>
+            <div><span>{choice.category ? categoryLabels[choice.category] : '选择'}</span><strong>{choice.title || '正在生成选择标题...'}</strong></div>
+            <p>{choice.description || '这条人生路径的描述正在写入。'}</p>
+            <dl><dt>收益</dt><dd>{choice.gain || '待生成'}</dd><dt>代价</dt><dd>{choice.cost || '待生成'}</dd></dl>
+            <button disabled>等待生成完成</button>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ChoiceCard({ choice, disabled, onChoose }: { choice: Choice; disabled: boolean; onChoose: () => void }) {
+  return <article className={`choice-card ${choice.category}`}><div><span>{categoryLabels[choice.category]}</span><strong>{choice.title}</strong></div><p>{choice.description}</p><dl><dt>收益</dt><dd>{choice.potential_gain}</dd><dt>代价</dt><dd>{choice.potential_cost}</dd></dl><EffectList effect={choice.estimated_effect} /><button disabled={disabled} onClick={onChoose}>选择这条路</button></article>;
+}
+
+function EffectList({ effect }: { effect: Record<string, number> }) {
+  return <div className="effects">{Object.entries(effect).map(([key, value]) => <span key={key} className={value >= 0 ? 'plus' : 'minus'}>{attrLabels[key] ?? key} {value > 0 ? '+' : ''}{value}</span>)}</div>;
+}
+
+function Stat({ label, value }: { label: string; value: number }) {
+  return <div className="stat"><span>{label}</span><div><i style={{ width: `${Math.max(4, value)}%` }} /></div><b>{value}</b></div>;
+}
+
+function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null; onLoad: () => void }) {
+  if (!timeline) return <EmptyState icon={<BookOpen />} text="时间线尚未载入" action="读取时间线" onAction={onLoad} />;
+  return <Panel eyebrow="03 人生时间线页" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <article key={turn.id} className={turn.selected_choice ? 'timeline-row done' : 'timeline-row'}><time>{turn.year}<small>{turn.age}岁</small></time><div><p>{turn.personal_event}</p>{turn.selected_choice && <strong>选择：{turn.selected_choice.title}</strong>}{turn.collapsed_branches.length > 0 && <span>{turn.collapsed_branches.length} 条坍缩分支</span>}</div></article>)}</div></Panel>;
+}
+
+function DeathPanel({ snapshot, onReport, onRestart }: { snapshot: LifeSnapshot; onReport: () => void; onRestart: () => void }) {
+  return <Panel eyebrow="04 死亡结算页" title="人生终结" subtitle="人生结案，生成终局报告。"><div className="death-card"><div className="photo-stub" /><dl><dt>姓名</dt><dd>{snapshot.life.profile.name}</dd><dt>出生年份</dt><dd>{snapshot.life.profile.birth_year}</dd><dt>死亡年份</dt><dd>{snapshot.life.death_year}</dd><dt>享年</dt><dd>{snapshot.life.age}</dd><dt>死亡原因</dt><dd>{snapshot.life.death_cause}</dd></dl><blockquote>{snapshot.life.epitaph}</blockquote><div className="actions"><button className="primary" onClick={onReport}>查看完整报告</button><button onClick={onRestart}><RotateCcw size={16} />重新开始人生</button></div></div></Panel>;
+}
+
+function ReportPanel({ report, onLoad }: { report: LifeReport | null; onLoad: () => void }) {
+  if (!report) return <EmptyState icon={<Download />} text="终局报告尚未生成" action="生成报告" onAction={onLoad} />;
+  const jsonUrl = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+  return <Panel eyebrow="05 报告导出页" title="人生档案报告" subtitle="导出并分享你的完整人生档案。"><div className="report-layout"><article className="report-body"><h3>人生概述</h3><p>{report.world_evaluation}</p><h3>人生关键词</h3><div className="tag-line">{report.keywords.map((keyword) => <span key={keyword}>{attrLabels[keyword] ?? keyword}</span>)}</div><ReportList title="主要成就" items={report.achievements} /><ReportList title="主要遗憾" items={report.regrets} /><ReportList title="重要转折点" items={report.turning_points} /><ReportList title="最重要的选择" items={report.most_important_choices} /><ReportList title="完整时间线" items={report.full_timeline} /></article><aside className="report-preview"><strong>AltLife</strong><span>人生档案报告</span><small>{report.birth_year}-{report.death_year}</small><blockquote>{report.epitaph}</blockquote><a className="primary download" href={jsonUrl} download="altlife-report.json"><Download size={16} />导出 JSON</a><button onClick={() => window.print()}>打印报告</button></aside></div></Panel>;
+}
+
+function ReportList({ title, items }: { title: string; items: string[] }) {
+  return <section className="report-section"><h3>{title}</h3>{items.map((item, index) => <p key={`${title}-${index}`}>{item}</p>)}</section>;
+}
+
+function EmptyState({ icon, text, action, onAction }: { icon: ReactNode; text: string; action: string; onAction: () => void }) {
+  return <div className="empty paper">{icon}<p>{text}</p><button className="primary" onClick={onAction}>{action}</button></div>;
+}
+
+function Panel({ eyebrow, title, subtitle, children }: { eyebrow: string; title: string; subtitle: string; children: ReactNode }) {
+  return <section className="panel"><header className="panel-head"><div><span>{eyebrow}</span><h2>{title}</h2><p>{subtitle}</p></div><Settings size={20} /></header><div className="paper panel-paper">{children}</div></section>;
+}
+
+export default App;

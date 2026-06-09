@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+backend/altlife.sqlite3
+.env

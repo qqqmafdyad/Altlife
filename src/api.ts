@@ -1,0 +1,124 @@
+import type { Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeSnapshot, TimelineResponse } from './types';
+
+export type StreamHandlers = {
+  onStatus?: (status: string) => void;
+  onChunk?: (chunk: string) => void;
+};
+
+type StreamEvent<T> =
+  | { type: 'status'; payload: string }
+  | { type: 'chunk'; payload: string }
+  | { type: 'final'; payload: T }
+  | { type: 'error'; payload: string };
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {})
+    }
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail ?? `Request failed: ${response.status}`);
+  }
+  return response.json();
+}
+
+async function streamRequest<T>(path: string, init: RequestInit, handlers: StreamHandlers = {}): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init.headers ?? {})
+    }
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail ?? `Request failed: ${response.status}`);
+  }
+  if (!response.body) {
+    return response.json();
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalPayload: T | undefined;
+
+  function consumeLine(line: string) {
+    if (!line.trim()) return;
+    const event = JSON.parse(line) as StreamEvent<T>;
+    if (event.type === 'status') handlers.onStatus?.(event.payload);
+    if (event.type === 'chunk') handlers.onChunk?.(event.payload);
+    if (event.type === 'final') finalPayload = event.payload;
+    if (event.type === 'error') throw new Error(event.payload);
+  }
+
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) consumeLine(line);
+    if (done) break;
+  }
+  consumeLine(buffer);
+
+  if (!finalPayload) {
+    throw new Error('生成结束，但没有收到最终人生档案。');
+  }
+  return finalPayload;
+}
+
+export function createLife(payload: LifeCreate) {
+  return request<LifeSnapshot>('/api/lives', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export function createLifeStream(payload: LifeCreate, handlers?: StreamHandlers) {
+  return streamRequest<LifeSnapshot>('/api/lives/stream', { method: 'POST', body: JSON.stringify(payload) }, handlers);
+}
+
+export function submitChoice(lifeId: string, choiceId: string) {
+  return request<LifeSnapshot>(`/api/lives/${lifeId}/choices`, {
+    method: 'POST',
+    body: JSON.stringify({ choice_id: choiceId })
+  });
+}
+
+export function submitChoiceStream(lifeId: string, choiceId: string, handlers?: StreamHandlers) {
+  return streamRequest<LifeSnapshot>(`/api/lives/${lifeId}/choices/stream`, {
+    method: 'POST',
+    body: JSON.stringify({ choice_id: choiceId })
+  }, handlers);
+}
+
+export function parseCustomChoice(lifeId: string, text: string) {
+  return request<CustomChoicePreview>(`/api/lives/${lifeId}/custom-choice`, {
+    method: 'POST',
+    body: JSON.stringify({ text })
+  });
+}
+
+export function commitCustomChoice(lifeId: string, choice: Choice) {
+  return request<LifeSnapshot>(`/api/lives/${lifeId}/custom-choice/commit`, {
+    method: 'POST',
+    body: JSON.stringify({ choice })
+  });
+}
+
+export function commitCustomChoiceStream(lifeId: string, choice: Choice, handlers?: StreamHandlers) {
+  return streamRequest<LifeSnapshot>(`/api/lives/${lifeId}/custom-choice/commit/stream`, {
+    method: 'POST',
+    body: JSON.stringify({ choice })
+  }, handlers);
+}
+
+export function getTimeline(lifeId: string) {
+  return request<TimelineResponse>(`/api/lives/${lifeId}/timeline`);
+}
+
+export function getReport(lifeId: string) {
+  return request<LifeReport>(`/api/lives/${lifeId}/report`);
+}

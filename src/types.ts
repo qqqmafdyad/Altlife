@@ -1,0 +1,112 @@
+export type PublicState = Record<string, number>;
+export type HiddenState = Record<string, number>;
+
+export type LifeCreate = {
+  name: string;
+  birth_year: number;
+  birth_place: string;
+  family_economy: 'poor' | 'ordinary' | 'comfortable' | 'wealthy';
+  family_relationship: 'distant' | 'average' | 'warm' | 'tense';
+  personality: string[];
+  talents: string[];
+  weaknesses: string[];
+  world_style: 'realistic' | 'accelerated' | 'turbulent' | 'gentle';
+  difficulty: 'easy' | 'normal' | 'hard';
+};
+
+export type NewsItem = {
+  id: string;
+  category: string;
+  title: string;
+  summary: string;
+  effect: Record<string, number>;
+};
+
+export type LocalChange = {
+  title: string;
+  description: string;
+  effect: Record<string, number>;
+};
+
+export type Choice = {
+  id: string;
+  category: 'stable' | 'adventure' | 'avoidance' | 'relationship' | 'self' | 'black_swan';
+  title: string;
+  description: string;
+  potential_gain: string;
+  potential_cost: string;
+  estimated_effect: Record<string, number>;
+  risk_level: number;
+  requires?: string | null;
+};
+
+export type CollapsedBranch = {
+  year: number;
+  age: number;
+  choice: Choice;
+  brief_report: string;
+};
+
+export type AnnualTurn = {
+  id: string;
+  life_id: string;
+  year: number;
+  age: number;
+  public_state: PublicState;
+  hidden_state: HiddenState;
+  world_news: NewsItem[];
+  local_change: LocalChange;
+  personal_event: string;
+  choices: Choice[];
+  selected_choice?: Choice | null;
+  applied_effect: Record<string, number>;
+  collapsed_branches: CollapsedBranch[];
+  premonition?: string | null;
+};
+
+export type Life = {
+  id: string;
+  profile: LifeCreate;
+  current_year: number;
+  age: number;
+  is_alive: boolean;
+  public_state: PublicState;
+  hidden_state: HiddenState;
+  death_year?: number | null;
+  death_cause?: string | null;
+  epitaph?: string | null;
+};
+
+export type LifeSnapshot = {
+  life: Life;
+  current_turn: AnnualTurn | null;
+};
+
+export type CustomChoicePreview = {
+  accepted: boolean;
+  reason: string;
+  choice: Choice | null;
+};
+
+export type TimelineResponse = {
+  life: Life;
+  turns: AnnualTurn[];
+  collapsed_branches: CollapsedBranch[];
+};
+
+export type LifeReport = {
+  life_id: string;
+  birth_year: number;
+  death_year: number;
+  age_at_death: number;
+  death_cause: string;
+  keywords: string[];
+  achievements: string[];
+  regrets: string[];
+  turning_points: string[];
+  most_important_choices: string[];
+  unchosen_branches: CollapsedBranch[];
+  world_evaluation: string;
+  epitaph: string;
+  full_timeline: string[];
+};
