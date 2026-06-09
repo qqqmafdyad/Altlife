@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 backend/altlife.sqlite3
 .env
+*.tsbuildinfo
+vite.config.d.ts
+vite.config.js
