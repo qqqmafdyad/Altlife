@@ -4,7 +4,7 @@ import json
 import random
 from typing import Any, Callable
 
-from .model_config import ModelTier, get_model_config
+from .model_config import ModelTier, get_model_config, is_quota_model_tier
 from .models import Choice, Life, LocalChange, NewsItem, RenameOpportunity
 
 NEWS_POOL = {
@@ -259,6 +259,44 @@ async def _stream_chat_json(tier: ModelTier, messages: list[dict[str, str]], max
     return json.loads("".join(chunks))
 
 
+def retry_tiers(model_tier: ModelTier) -> list[ModelTier]:
+    if is_quota_model_tier(model_tier):
+        return ["mid", "mid", "mid"]
+    return [model_tier, model_tier, model_tier]
+
+
+async def _chat_json_with_retries(model_tier: ModelTier, messages: list[dict[str, str]], max_tokens: int, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
+    last_error: Exception | None = None
+    for tier in retry_tiers(model_tier):
+        if not get_model_config(tier).configured:
+            continue
+        try:
+            return await _stream_chat_json(tier, messages, max_tokens, on_chunk=on_chunk)
+        except Exception as exc:
+            last_error = exc
+    if last_error:
+        raise last_error
+    raise RuntimeError("No configured model tier available")
+
+
+def _custom_choice_messages(life: Life, text: str) -> list[dict[str, str]]:
+    payload = {
+        "life": life.model_dump(),
+        "custom_choice_text": text,
+        "required_schema": CUSTOM_SCHEMA_HINT,
+        "rules": [
+            "Reject choices that do not match age, resources, health, family situation, or social environment.",
+            "If accepted, return a normalized choice with id CUSTOM.",
+            "Use small estimated_effect values and a realistic risk_level.",
+            "Use Chinese text.",
+        ],
+    }
+    return [
+        {"role": "system", "content": _system_prompt()},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+    ]
+
+
 def _normalize_year(data: dict[str, Any]) -> dict[str, Any]:
     news = [NewsItem.model_validate(item).model_dump() for item in data["world_news"]]
     local_change = LocalChange.model_validate(data["local_change"]).model_dump()
@@ -491,25 +529,7 @@ def _normalize_death_summary(data: dict[str, Any], life: Life, fallback_cause: s
 async def parse_custom_choice(life: Life, text: str, model_tier: ModelTier) -> dict[str, Any]:
     if get_model_config(model_tier).configured:
         try:
-            payload = {
-                "life": life.model_dump(),
-                "custom_choice_text": text,
-                "required_schema": CUSTOM_SCHEMA_HINT,
-                "rules": [
-                    "Reject choices that do not match age, resources, health, family situation, or social environment.",
-                    "If accepted, return a normalized choice with id CUSTOM.",
-                    "Use small estimated_effect values and a realistic risk_level.",
-                    "Use Chinese text.",
-                ],
-            }
-            result = await _stream_chat_json(
-                model_tier,
-                [
-                    {"role": "system", "content": _system_prompt()},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                ],
-                max_tokens=1200,
-            )
+            result = await _chat_json_with_retries(model_tier, _custom_choice_messages(life, text), max_tokens=1200)
             if not result.get("accepted"):
                 return {"accepted": False, "reason": result.get("reason", "这个选择暂时不可执行。"), "choice": None, "rename_opportunity": detect_rename_opportunity(text, "custom")}
             choice = Choice.model_validate(result["choice"])
