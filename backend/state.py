@@ -116,14 +116,17 @@ async def generate_turn(
     history: list[dict[str, Any]],
     model_tier: ModelTier,
     on_chunk: Callable[[str], None] | None = None,
-    on_diffusion: Callable[[str], None] | None = None,
+    usage_context: dict[str, str] | None = None,
 ) -> AnnualTurn:
-    generated = await llm.generate_year(life, history, model_tier=model_tier, on_chunk=on_chunk, on_diffusion=on_diffusion)
+    generated = await llm.generate_year(life, history, model_tier=model_tier, on_chunk=on_chunk, usage_context=usage_context)
     public = dict(life.public_state)
     hidden = dict(life.hidden_state)
     for news in generated["world_news"]:
         apply_delta(public, hidden, news.get("effect", {}))
     apply_delta(public, hidden, generated["local_change"].get("effect", {}))
+
+    life.public_state = public
+    life.hidden_state = hidden
 
     return AnnualTurn(
         id=str(uuid.uuid4()),
@@ -183,13 +186,13 @@ def collapse_unselected(turn: AnnualTurn, selected: Choice) -> list[CollapsedBra
                 year=turn.year,
                 age=turn.age,
                 choice=choice,
-                brief_report=f"如果当年选择“{choice.title}”，人生可能更偏向{choice.potential_gain}，但也会承担{choice.potential_cost}。这条分支在档案中坍缩为一段未发生的可能。",
+                brief_report=f"如果当年选择「{choice.title}」，人生可能更偏向{choice.potential_gain}，但也会承担{choice.potential_cost}。这条分支在档案中坍缩为一段未发生的可能。",
             )
         )
     return branches
 
 
-async def advance_life(life: Life, turn: AnnualTurn, selected: Choice, model_tier: ModelTier) -> tuple[Life, AnnualTurn]:
+async def advance_life(life: Life, turn: AnnualTurn, selected: Choice, model_tier: ModelTier, usage_context: dict[str, str] | None = None) -> tuple[Life, AnnualTurn]:
     public = dict(turn.public_state)
     hidden = dict(turn.hidden_state)
     apply_delta(public, hidden, selected.estimated_effect)
@@ -199,7 +202,9 @@ async def advance_life(life: Life, turn: AnnualTurn, selected: Choice, model_tie
         hidden["loneliness"] = clamp(hidden["loneliness"] - 6)
     if selected.category == "adventure":
         hidden["ambition"] = clamp(hidden["ambition"] + 4)
-    hidden["deathRisk"] = clamp(hidden["deathRisk"] + public["risk"] // 25 + max(0, 50 - public["health"]) // 20)
+    risk_increase = public["risk"] // 25 + max(0, 50 - public["health"]) // 20
+    recovery = 1 if public["health"] >= 70 and public["risk"] <= 25 else 0
+    hidden["deathRisk"] = clamp(hidden["deathRisk"] + risk_increase - recovery)
 
     died, cause = should_die(life, selected, public, hidden, bool(turn.premonition))
     collapsed = collapse_unselected(turn, selected)
@@ -218,7 +223,7 @@ async def advance_life(life: Life, turn: AnnualTurn, selected: Choice, model_tie
     if died:
         life.is_alive = False
         life.death_year = turn.year
-        death_summary = await llm.generate_death_summary(life, completed_turn, selected, cause, model_tier)
+        death_summary = await llm.generate_death_summary(life, completed_turn, selected, cause, model_tier, usage_context=usage_context)
         life.death_cause = death_summary["death_cause"]
         life.epitaph = death_summary["epitaph"]
     else:
@@ -237,12 +242,12 @@ def build_report(life: Life, turns: list[AnnualTurn]) -> LifeReport:
     sorted_attrs = sorted(life.public_state.items(), key=lambda item: item[1], reverse=True)
     keywords = [key for key, _ in sorted_attrs[:4]] + life.profile.personality[:2]
     achievements = [
-        f"在 {turn.year} 年选择“{turn.selected_choice.title}”，让人生转向{turn.selected_choice.potential_gain}。"
+        f"在 {turn.year} 年选择「{turn.selected_choice.title}」，让人生转向{turn.selected_choice.potential_gain}。"
         for turn in selected_turns
-        if turn.selected_choice and any(v > 4 for v in turn.applied_effect.values())
+        if turn.selected_choice and turn.applied_effect and any(v > 4 for v in turn.applied_effect.values())
     ][:5] or ["完整地走完了一条不可复制的人生路径。"]
     regrets = [
-        f"{branch.year} 年未选择“{branch.choice.title}”，留下了一条平行人生的暗线。"
+        f"{branch.year} 年未选择「{branch.choice.title}」，留下了一条平行人生的暗线。"
         for branch in collapsed[:5]
     ] or ["遗憾很少被命名，但仍然构成了人生的阴影。"]
     turning_points = [
@@ -251,7 +256,7 @@ def build_report(life: Life, turns: list[AnnualTurn]) -> LifeReport:
         if turn.selected_choice and turn.selected_choice.risk_level >= 50
     ][:6]
     important = [
-        f"{turn.year} 年选择“{turn.selected_choice.title}”：{turn.selected_choice.description}"
+        f"{turn.year} 年选择「{turn.selected_choice.title}」：{turn.selected_choice.description}"
         for turn in selected_turns[-8:]
         if turn.selected_choice
     ]

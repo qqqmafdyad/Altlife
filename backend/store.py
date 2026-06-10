@@ -74,7 +74,21 @@ CREATE TABLE IF NOT EXISTS model_configs (
   api_key TEXT,
   base_url TEXT,
   model TEXT,
+  input_cost_per_million REAL NOT NULL DEFAULT 0,
+  output_cost_per_million REAL NOT NULL DEFAULT 0,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS model_usage_events (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  model TEXT NOT NULL,
+  request_type TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(user_id) REFERENCES users(id)
 );
 CREATE TABLE IF NOT EXISTS future_letters (
   id TEXT PRIMARY KEY,
@@ -101,6 +115,7 @@ CREATE TABLE IF NOT EXISTS future_letters (
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -121,6 +136,11 @@ def init_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0")
         if "high_daily_limit" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN high_daily_limit INTEGER NOT NULL DEFAULT 20")
+        model_config_columns = {row["name"] for row in conn.execute("PRAGMA table_info(model_configs)").fetchall()}
+        if "input_cost_per_million" not in model_config_columns:
+            conn.execute("ALTER TABLE model_configs ADD COLUMN input_cost_per_million REAL NOT NULL DEFAULT 0")
+        if "output_cost_per_million" not in model_config_columns:
+            conn.execute("ALTER TABLE model_configs ADD COLUMN output_cost_per_million REAL NOT NULL DEFAULT 0")
         admin_count = conn.execute("SELECT COUNT(*) AS count FROM users WHERE is_admin = 1").fetchone()["count"]
         if admin_count == 0:
             first_user = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
@@ -181,16 +201,19 @@ def delete_expired_sessions(now: str) -> None:
 
 def save_life(life: dict[str, Any], user_id: str | None = None) -> None:
     with connect() as conn:
-        archived_at = None
-        if user_id is None:
-            row = conn.execute("SELECT user_id, archived_at FROM lives WHERE id = ?", (life["id"],)).fetchone()
-            if row:
-                user_id = row["user_id"]
-                archived_at = row["archived_at"]
-        conn.execute(
-            "INSERT OR REPLACE INTO lives (id, user_id, data, archived_at) VALUES (?, ?, ?, ?)",
-            (life["id"], user_id, json.dumps(life, ensure_ascii=False), archived_at),
-        )
+        existing = conn.execute("SELECT user_id, archived_at FROM lives WHERE id = ?", (life["id"],)).fetchone()
+        if existing:
+            if user_id is None:
+                user_id = existing["user_id"]
+            conn.execute(
+                "UPDATE lives SET user_id = ?, data = ?, archived_at = ? WHERE id = ?",
+                (user_id, json.dumps(life, ensure_ascii=False), existing["archived_at"], life["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO lives (id, user_id, data) VALUES (?, ?, ?)",
+                (life["id"], user_id, json.dumps(life, ensure_ascii=False)),
+            )
 
 
 def get_life(life_id: str) -> dict[str, Any] | None:
@@ -394,6 +417,7 @@ def admin_delete_user(user_id: str) -> bool:
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM model_preferences WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM model_usage WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM model_usage_events WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM future_letters WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM life_shares WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
@@ -418,22 +442,22 @@ def set_user_beta(user_id: str, beta_enabled: bool, usage_date: str) -> dict[str
 
 
 def delete_life(life_id: str, conn: sqlite3.Connection | None = None) -> bool:
-    should_close = conn is None
-    if conn is None:
-        conn = connect()
-    try:
-        row = conn.execute("SELECT id FROM lives WHERE id = ?", (life_id,)).fetchone()
-        if not row:
-            return False
-        conn.execute("DELETE FROM turns WHERE life_id = ?", (life_id,))
-        conn.execute("DELETE FROM reports WHERE life_id = ?", (life_id,))
-        conn.execute("DELETE FROM future_letters WHERE life_id = ?", (life_id,))
-        conn.execute("DELETE FROM life_shares WHERE life_id = ?", (life_id,))
-        conn.execute("DELETE FROM lives WHERE id = ?", (life_id,))
-        return True
-    finally:
-        if should_close:
-            conn.close()
+    if conn is not None:
+        return _delete_life_impl(life_id, conn)
+    with connect() as owned_conn:
+        return _delete_life_impl(life_id, owned_conn)
+
+
+def _delete_life_impl(life_id: str, conn: sqlite3.Connection) -> bool:
+    row = conn.execute("SELECT id FROM lives WHERE id = ?", (life_id,)).fetchone()
+    if not row:
+        return False
+    conn.execute("DELETE FROM turns WHERE life_id = ?", (life_id,))
+    conn.execute("DELETE FROM reports WHERE life_id = ?", (life_id,))
+    conn.execute("DELETE FROM future_letters WHERE life_id = ?", (life_id,))
+    conn.execute("DELETE FROM life_shares WHERE life_id = ?", (life_id,))
+    conn.execute("DELETE FROM lives WHERE id = ?", (life_id,))
+    return True
 
 
 def _admin_user_row(conn: sqlite3.Connection, user_id: str, usage_date: str) -> sqlite3.Row | None:
@@ -484,18 +508,29 @@ def get_model_config_override(tier: str) -> dict[str, Any] | None:
 
 
 def upsert_model_config(tier: str, updates: dict[str, Any]) -> dict[str, Any]:
-    current = get_model_config_override(tier) or {"tier": tier, "enabled": True, "api_key": None, "base_url": None, "model": None}
-    merged = current | {key: value for key, value in updates.items() if key != "api_key" or value is not None}
     with connect() as conn:
+        row = conn.execute("SELECT * FROM model_configs WHERE tier = ?", (tier,)).fetchone()
+        current = _coerce_model_config(row, tier) if row else {
+            "tier": tier,
+            "enabled": True,
+            "api_key": None,
+            "base_url": None,
+            "model": None,
+            "input_cost_per_million": 0,
+            "output_cost_per_million": 0,
+        }
+        merged = current | {key: value for key, value in updates.items() if key != "api_key" or value is not None}
         conn.execute(
             """
-            INSERT INTO model_configs (tier, enabled, api_key, base_url, model, updated_at)
-            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO model_configs (tier, enabled, api_key, base_url, model, input_cost_per_million, output_cost_per_million, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(tier) DO UPDATE SET
               enabled = excluded.enabled,
               api_key = excluded.api_key,
               base_url = excluded.base_url,
               model = excluded.model,
+              input_cost_per_million = excluded.input_cost_per_million,
+              output_cost_per_million = excluded.output_cost_per_million,
               updated_at = CURRENT_TIMESTAMP
             """,
             (
@@ -504,18 +539,22 @@ def upsert_model_config(tier: str, updates: dict[str, Any]) -> dict[str, Any]:
                 merged.get("api_key"),
                 merged.get("base_url"),
                 merged.get("model"),
+                float(merged.get("input_cost_per_million") or 0),
+                float(merged.get("output_cost_per_million") or 0),
             ),
         )
-        row = conn.execute("SELECT * FROM model_configs WHERE tier = ?", (tier,)).fetchone()
-    return _coerce_model_config(row, tier)
+        result_row = conn.execute("SELECT * FROM model_configs WHERE tier = ?", (tier,)).fetchone()
+    return _coerce_model_config(result_row, tier)
 
 
 def _coerce_model_config(row: sqlite3.Row | dict[str, Any] | None, tier: str) -> dict[str, Any]:
     if not row:
-        return {"tier": tier, "enabled": True, "api_key": None, "base_url": None, "model": None, "updated_at": None}
+        return {"tier": tier, "enabled": True, "api_key": None, "base_url": None, "model": None, "input_cost_per_million": 0, "output_cost_per_million": 0, "updated_at": None}
     config = dict(row)
     config["tier"] = tier
     config["enabled"] = bool(config.get("enabled"))
+    config["input_cost_per_million"] = float(config.get("input_cost_per_million") or 0)
+    config["output_cost_per_million"] = float(config.get("output_cost_per_million") or 0)
     return config
 
 
@@ -534,6 +573,88 @@ def set_model_preference(user_id: str, tier: str) -> None:
             """,
             (user_id, tier),
         )
+
+
+def record_model_usage_event(event: dict[str, Any]) -> None:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO model_usage_events (
+              id, user_id, tier, model, request_type, input_tokens, output_tokens, total_tokens
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event["id"],
+                event["user_id"],
+                event["tier"],
+                event["model"],
+                event["request_type"],
+                int(event.get("input_tokens") or 0),
+                int(event.get("output_tokens") or 0),
+                int(event.get("total_tokens") or 0),
+            ),
+        )
+
+
+def get_model_usage_summary() -> dict[str, Any]:
+    with connect() as conn:
+        totals = conn.execute(
+            """
+            SELECT
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              COALESCE(SUM(input_tokens * COALESCE(model_configs.input_cost_per_million, 0) / 1000000.0 + output_tokens * COALESCE(model_configs.output_cost_per_million, 0) / 1000000.0), 0) AS cost
+            FROM model_usage_events
+            LEFT JOIN model_configs ON model_configs.tier = model_usage_events.tier
+            """
+        ).fetchone()
+        by_model = conn.execute(
+            """
+            SELECT
+              model_usage_events.tier,
+              model_usage_events.model,
+              COUNT(*) AS requests,
+              SUM(input_tokens) AS input_tokens,
+              SUM(output_tokens) AS output_tokens,
+              SUM(total_tokens) AS total_tokens,
+              SUM(input_tokens * COALESCE(model_configs.input_cost_per_million, 0) / 1000000.0 + output_tokens * COALESCE(model_configs.output_cost_per_million, 0) / 1000000.0) AS cost
+            FROM model_usage_events
+            LEFT JOIN model_configs ON model_configs.tier = model_usage_events.tier
+            GROUP BY model_usage_events.tier, model_usage_events.model
+            ORDER BY total_tokens DESC, requests DESC
+            """
+        ).fetchall()
+        by_user = conn.execute(
+            """
+            SELECT
+              model_usage_events.user_id,
+              users.username,
+              COUNT(*) AS requests,
+              SUM(input_tokens) AS input_tokens,
+              SUM(output_tokens) AS output_tokens,
+              SUM(total_tokens) AS total_tokens,
+              SUM(input_tokens * COALESCE(model_configs.input_cost_per_million, 0) / 1000000.0 + output_tokens * COALESCE(model_configs.output_cost_per_million, 0) / 1000000.0) AS cost
+            FROM model_usage_events
+            LEFT JOIN users ON users.id = model_usage_events.user_id
+            LEFT JOIN model_configs ON model_configs.tier = model_usage_events.tier
+            GROUP BY model_usage_events.user_id, users.username
+            ORDER BY total_tokens DESC, requests DESC
+            """
+        ).fetchall()
+    return {
+        "total": _coerce_usage_row(totals),
+        "by_model": [_coerce_usage_row(row) for row in by_model],
+        "by_user": [_coerce_usage_row(row) for row in by_user],
+    }
+
+
+def _coerce_usage_row(row: sqlite3.Row | None) -> dict[str, Any]:
+    data = dict(row) if row else {}
+    for key in ("requests", "input_tokens", "output_tokens", "total_tokens"):
+        data[key] = int(data.get(key) or 0)
+    data["cost"] = float(data.get("cost") or 0)
+    return data
 
 
 def get_high_model_usage(user_id: str, usage_date: str) -> int:
@@ -559,6 +680,29 @@ def increment_high_model_usage(user_id: str, usage_date: str) -> int:
             (user_id, usage_date),
         ).fetchone()
     return int(row["high_count"])
+
+
+def increment_high_model_usage_if_under(user_id: str, usage_date: str, limit: int) -> tuple[int, bool]:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT high_count FROM model_usage WHERE user_id = ? AND usage_date = ?",
+            (user_id, usage_date),
+        ).fetchone()
+        current = int(row["high_count"]) if row else 0
+        if current >= limit:
+            return current, False
+        conn.execute(
+            """
+            INSERT INTO model_usage (user_id, usage_date, high_count) VALUES (?, ?, 1)
+            ON CONFLICT(user_id, usage_date) DO UPDATE SET high_count = high_count + 1
+            """,
+            (user_id, usage_date),
+        )
+        new_row = conn.execute(
+            "SELECT high_count FROM model_usage WHERE user_id = ? AND usage_date = ?",
+            (user_id, usage_date),
+        ).fetchone()
+    return int(new_row["high_count"]), True
 
 
 def get_life_share(user_id: str, life_id: str) -> dict[str, Any] | None:

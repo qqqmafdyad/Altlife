@@ -4,8 +4,10 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import sqlite3
+import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -21,6 +23,7 @@ from .models import (
     AdminLifeUpdate,
     AdminModelConfig,
     AdminModelConfigUpdate,
+    AdminModelUsageSummary,
     AdminUser,
     AdminUserCreate,
     AdminUserUpdate,
@@ -58,6 +61,9 @@ SESSION_COOKIE = "altlife_session"
 SESSION_DAYS = 30
 PASSWORD_ITERATIONS = 210_000
 SHARE_PATH_PREFIX = "/share"
+_COOKIE_SECURE = os.environ.get("ALTLIFE_COOKIE_INSECURE", "").lower() not in ("1", "true")
+_last_session_cleanup = 0.0
+_life_locks: dict[str, asyncio.Lock] = {}
 
 app = FastAPI(title="AltLife API")
 app.add_middleware(
@@ -134,6 +140,7 @@ def set_session_cookie(response: Response, user_id: str) -> str:
         max_age=SESSION_DAYS * 24 * 60 * 60,
         httponly=True,
         samesite="lax",
+        secure=_COOKIE_SECURE,
     )
     return session_id
 
@@ -149,7 +156,11 @@ def require_user(
             session_id = token
     if not session_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    store.delete_expired_sessions(now_iso())
+    global _last_session_cleanup
+    now = time.monotonic()
+    if now - _last_session_cleanup > 300:
+        _last_session_cleanup = now
+        store.delete_expired_sessions(now_iso())
     user = store.get_session_user(session_id, now_iso())
     if not user:
         raise HTTPException(status_code=401, detail="Session expired")
@@ -233,8 +244,14 @@ def admin_model_config(config: dict) -> AdminModelConfig:
         has_api_key=bool(config.get("api_key")),
         base_url=config.get("base_url"),
         model=config.get("model"),
+        input_cost_per_million=float(config.get("input_cost_per_million") or 0),
+        output_cost_per_million=float(config.get("output_cost_per_million") or 0),
         updated_at=config.get("updated_at"),
     )
+
+
+def usage_context(user: dict, request_type: str) -> dict[str, str]:
+    return {"user_id": user["id"], "request_type": request_type}
 
 
 def consume_model_tier(user: dict) -> ModelTier:
@@ -248,11 +265,10 @@ def consume_model_tier(user: dict) -> ModelTier:
         return selected
     high_daily_limit_value = user.get("high_daily_limit")
     high_daily_limit = HIGH_TIER_DAILY_LIMIT if high_daily_limit_value is None else int(high_daily_limit_value)
-    used = store.get_high_model_usage(user["id"], today_key())
-    if used >= high_daily_limit:
+    new_used, incremented = store.increment_high_model_usage_if_under(user["id"], today_key(), high_daily_limit)
+    if not incremented:
         store.set_model_preference(user["id"], DEFAULT_MODEL_TIER)
         return DEFAULT_MODEL_TIER
-    new_used = store.increment_high_model_usage(user["id"], today_key())
     if new_used >= high_daily_limit:
         store.set_model_preference(user["id"], DEFAULT_MODEL_TIER)
     return selected
@@ -339,7 +355,7 @@ async def maybe_create_future_letter(
     existing = store.find_future_letter(life.id, completed_turn.year, deliver_year)
     if existing:
         return sealed_letter_notice(existing)
-    generated = await llm.generate_future_letter(life, completed_turn, deliver_age, model_tier)
+    generated = await llm.generate_future_letter(life, completed_turn, deliver_age, model_tier, usage_context=usage_context(user, "future_letter"))
     saved = store.create_future_letter(
         {
             "id": str(uuid.uuid4()),
@@ -378,12 +394,9 @@ async def stream_snapshot(producer) -> AsyncIterator[str]:
     def on_chunk(text: str) -> None:
         queue.put_nowait(("chunk", text))
 
-    def on_diffusion(text: str) -> None:
-        queue.put_nowait(("diffusion", text))
-
     async def run() -> None:
         try:
-            result = await producer(on_chunk, on_diffusion)
+            result = await producer(on_chunk)
             await queue.put(("final", result.model_dump()))
         except Exception as exc:
             await queue.put(("error", str(exc)))
@@ -400,82 +413,100 @@ async def stream_snapshot(producer) -> AsyncIterator[str]:
             kind, payload = item
             yield stream_event(kind, payload)
     finally:
-        await task
+        # Shield the producer so it runs to completion even when the
+        # client disconnects mid-stream.  Without this, Starlette tears
+        # down the generator on disconnect and the CancelledError
+        # propagates into the task, leaving the DB half-committed
+        # (choice saved to timeline but life state / next turn not
+        # persisted).
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # shield() re-raises CancelledError in *us* while keeping
+            # the inner task alive.  Swallow it and let the task finish
+            # in the background.
+            pass
 
 
 def streaming_response(producer) -> StreamingResponse:
     return StreamingResponse(stream_snapshot(producer), media_type="application/x-ndjson")
 
 
-async def create_snapshot(profile: LifeCreate, user: dict, on_chunk=None, on_diffusion=None) -> LifeSnapshot:
+async def create_snapshot(profile: LifeCreate, user: dict, on_chunk=None) -> LifeSnapshot:
     life = create_life(profile)
     model_tier = consume_model_tier(user)
-    turn = await generate_turn(life, [], model_tier=model_tier, on_chunk=on_chunk, on_diffusion=on_diffusion)
+    turn = await generate_turn(life, [], model_tier=model_tier, on_chunk=on_chunk, usage_context=usage_context(user, "year_generation"))
     store.save_life(life.model_dump(), user_id=user["id"])
     store.save_turn(turn.model_dump())
     return snapshot_with_letters(life, turn)
 
 
-async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, on_chunk=None, on_diffusion=None) -> LifeSnapshot:
-    life = load_life_for_user(life_id, user)
-    if not life.is_alive:
-        raise HTTPException(status_code=409, detail="Life already ended")
-    latest_data = store.latest_turn(life_id)
-    if not latest_data:
-        raise HTTPException(status_code=404, detail="Current turn not found")
-    turn = AnnualTurn.model_validate(latest_data)
-    selected = next((choice for choice in turn.choices if choice.id == body.choice_id), None)
-    if not selected:
-        raise HTTPException(status_code=400, detail="Choice not found")
-    model_tier = consume_model_tier(user)
-    life, completed_turn = await advance_life(life, turn, selected, model_tier)
-    store.save_turn(completed_turn.model_dump())
-    new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
-    if life.is_alive:
-        next_turn = await generate_turn(
-            life,
-            [item.model_dump() for item in load_turns(life_id)],
-            model_tier=model_tier,
-            on_chunk=on_chunk,
-            on_diffusion=on_diffusion,
-        )
-        store.save_turn(next_turn.model_dump())
-    else:
-        next_turn = completed_turn
-        report = build_report(life, load_turns(life_id))
-        store.save_report(life_id, report.model_dump())
-    store.save_life(life.model_dump())
-    return snapshot_with_letters(life, next_turn, new_letter_notice)
+async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, on_chunk=None) -> LifeSnapshot:
+    lock = _life_locks.setdefault(life_id, asyncio.Lock())
+    async with lock:
+        life = load_life_for_user(life_id, user)
+        if not life.is_alive:
+            raise HTTPException(status_code=409, detail="Life already ended")
+        latest_data = store.latest_turn(life_id)
+        if not latest_data:
+            raise HTTPException(status_code=404, detail="Current turn not found")
+        turn = AnnualTurn.model_validate(latest_data)
+        if turn.selected_choice:
+            raise HTTPException(status_code=409, detail="Choice already submitted for this turn")
+        selected = next((choice for choice in turn.choices if choice.id == body.choice_id), None)
+        if not selected:
+            raise HTTPException(status_code=400, detail="Choice not found")
+        model_tier = consume_model_tier(user)
+        life, completed_turn = await advance_life(life, turn, selected, model_tier, usage_context=usage_context(user, "death_summary"))
+        store.save_turn(completed_turn.model_dump())
+        new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
+        if life.is_alive:
+            next_turn = await generate_turn(
+                life,
+                [item.model_dump() for item in load_turns(life_id)],
+                model_tier=model_tier,
+                on_chunk=on_chunk,
+                usage_context=usage_context(user, "year_generation"),
+            )
+            store.save_turn(next_turn.model_dump())
+        else:
+            next_turn = completed_turn
+            report = build_report(life, load_turns(life_id))
+            store.save_report(life_id, report.model_dump())
+        store.save_life(life.model_dump())
+        return snapshot_with_letters(life, next_turn, new_letter_notice)
 
 
-async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, user: dict, on_chunk=None, on_diffusion=None) -> LifeSnapshot:
-    life = load_life_for_user(life_id, user)
-    if not life.is_alive:
-        raise HTTPException(status_code=409, detail="Life already ended")
-    turn = latest_turn_or_404(life_id)
-    custom = Choice.model_validate(body.choice.model_dump() | {"id": "CUSTOM"})
-    turn.choices.append(custom)
-    if body.choice.requires and any(word in body.choice.requires for word in ["改名", "名字", "姓名", "外号", "霸凌"]):
-        turn.rename_opportunity = llm.detect_rename_opportunity(body.choice.requires, "custom")
-    model_tier = consume_model_tier(user)
-    life, completed_turn = await advance_life(life, turn, custom, model_tier)
-    store.save_turn(completed_turn.model_dump())
-    new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
-    if life.is_alive:
-        next_turn = await generate_turn(
-            life,
-            [item.model_dump() for item in load_turns(life_id)],
-            model_tier=model_tier,
-            on_chunk=on_chunk,
-            on_diffusion=on_diffusion,
-        )
-        store.save_turn(next_turn.model_dump())
-    else:
-        next_turn = completed_turn
-        report = build_report(life, load_turns(life_id))
-        store.save_report(life_id, report.model_dump())
-    store.save_life(life.model_dump())
-    return snapshot_with_letters(life, next_turn, new_letter_notice)
+async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, user: dict, on_chunk=None) -> LifeSnapshot:
+    lock = _life_locks.setdefault(life_id, asyncio.Lock())
+    async with lock:
+        life = load_life_for_user(life_id, user)
+        if not life.is_alive:
+            raise HTTPException(status_code=409, detail="Life already ended")
+        turn = latest_turn_or_404(life_id)
+        custom = Choice.model_validate(body.choice.model_dump() | {"id": "CUSTOM"})
+        turn.choices.append(custom)
+        if body.choice.requires and any(word in body.choice.requires for word in ["改名", "名字", "姓名", "外号", "霸凌"]):
+            turn.rename_opportunity = llm.detect_rename_opportunity(body.choice.requires, "custom")
+        model_tier = consume_model_tier(user)
+        life, completed_turn = await advance_life(life, turn, custom, model_tier, usage_context=usage_context(user, "death_summary"))
+        store.save_turn(completed_turn.model_dump())
+        new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
+        if life.is_alive:
+            next_turn = await generate_turn(
+                life,
+                [item.model_dump() for item in load_turns(life_id)],
+                model_tier=model_tier,
+                on_chunk=on_chunk,
+                usage_context=usage_context(user, "year_generation"),
+            )
+            store.save_turn(next_turn.model_dump())
+        else:
+            next_turn = completed_turn
+            report = build_report(life, load_turns(life_id))
+            store.save_report(life_id, report.model_dump())
+        store.save_life(life.model_dump())
+        return snapshot_with_letters(life, next_turn, new_letter_notice)
 
 
 async def rename_life_snapshot(life_id: str, body: RenameRequest, user: dict) -> RenameResult:
@@ -496,12 +527,10 @@ async def rename_life_snapshot(life_id: str, body: RenameRequest, user: dict) ->
     if not opportunity:
         raise HTTPException(status_code=400, detail="Current turn does not allow renaming")
     model_tier = consume_model_tier(user)
-    approval = await llm.approve_rename(life, body.new_name, opportunity, model_tier)
+    approval = await llm.approve_rename(life, body.new_name, opportunity, model_tier, usage_context=usage_context(user, "rename_approval"))
     if approval.get("approved"):
         life.profile = life.profile.model_copy(update={"name": body.new_name})
         life.rename_count += 1
-        store.save_life(life.model_dump())
-    else:
         store.save_life(life.model_dump())
     current_turn = latest_turn_or_404(life_id)
     snapshot = snapshot_with_letters(life, current_turn)
@@ -590,6 +619,19 @@ def update_admin_life(life_id: str, body: AdminLifeUpdate, _: dict = Depends(req
         updates["hidden_state"] = {key: int(value) for key, value in updates["hidden_state"].items()}
     life = life.model_copy(update=updates)
     store.save_life(life.model_dump())
+    # Sync state edits into the latest pending turn so advance_life won't
+    # revert them — advance_life reads turn.public_state / turn.hidden_state,
+    # not life.public_state / life.hidden_state.
+    turn_updates = {}
+    if "public_state" in updates:
+        turn_updates["public_state"] = updates["public_state"]
+    if "hidden_state" in updates:
+        turn_updates["hidden_state"] = updates["hidden_state"]
+    if turn_updates:
+        latest = store.latest_turn(life_id)
+        if latest and not latest.get("selected_choice"):
+            latest.update(turn_updates)
+            store.save_turn(latest)
     return life_snapshot(life)
 
 
@@ -709,6 +751,11 @@ def admin_models(_: dict = Depends(require_admin)) -> list[AdminModelConfig]:
     return [admin_model_config(item) for item in store.list_model_configs(MODEL_TIERS)]
 
 
+@app.get("/api/admin/models/usage", response_model=AdminModelUsageSummary)
+def admin_model_usage(_: dict = Depends(require_admin)) -> AdminModelUsageSummary:
+    return AdminModelUsageSummary.model_validate(store.get_model_usage_summary())
+
+
 @app.patch("/api/admin/models/{tier}", response_model=AdminModelConfig)
 def update_admin_model(tier: ModelTier, body: AdminModelConfigUpdate, _: dict = Depends(require_admin)) -> AdminModelConfig:
     updates = body.model_dump(exclude_unset=True)
@@ -787,7 +834,7 @@ async def create(profile: LifeCreate, user: dict = Depends(require_user)) -> Lif
 
 @app.post("/api/lives/stream")
 async def create_stream(profile: LifeCreate, user: dict = Depends(require_user)) -> StreamingResponse:
-    return streaming_response(lambda on_chunk, on_diffusion: create_snapshot(profile, user, on_chunk=on_chunk, on_diffusion=on_diffusion))
+    return streaming_response(lambda on_chunk: create_snapshot(profile, user, on_chunk=on_chunk))
 
 
 @app.get("/api/lives/{life_id}", response_model=LifeSnapshot)
@@ -804,14 +851,14 @@ async def submit_choice(life_id: str, body: ChoiceSubmit, user: dict = Depends(r
 
 @app.post("/api/lives/{life_id}/choices/stream")
 async def submit_choice_stream(life_id: str, body: ChoiceSubmit, user: dict = Depends(require_user)) -> StreamingResponse:
-    return streaming_response(lambda on_chunk, on_diffusion: submit_choice_snapshot(life_id, body, user, on_chunk=on_chunk, on_diffusion=on_diffusion))
+    return streaming_response(lambda on_chunk: submit_choice_snapshot(life_id, body, user, on_chunk=on_chunk))
 
 
 @app.post("/api/lives/{life_id}/custom-choice", response_model=CustomChoicePreview)
 async def custom_choice(life_id: str, body: CustomChoiceRequest, user: dict = Depends(require_user)) -> CustomChoicePreview:
     life = load_life_for_user(life_id, user)
     model_tier = consume_model_tier(user)
-    result = await llm.parse_custom_choice(life, body.text, model_tier=model_tier)
+    result = await llm.parse_custom_choice(life, body.text, model_tier=model_tier, usage_context=usage_context(user, "custom_choice_parse"))
     preview = CustomChoicePreview.model_validate(result)
     if preview.rename_opportunity:
         turn = latest_turn_or_404(life_id)
@@ -832,7 +879,7 @@ async def commit_custom_choice(life_id: str, body: CustomChoiceCommit, user: dic
 
 @app.post("/api/lives/{life_id}/custom-choice/commit/stream")
 async def commit_custom_choice_stream(life_id: str, body: CustomChoiceCommit, user: dict = Depends(require_user)) -> StreamingResponse:
-    return streaming_response(lambda on_chunk, on_diffusion: commit_custom_choice_snapshot(life_id, body, user, on_chunk=on_chunk, on_diffusion=on_diffusion))
+    return streaming_response(lambda on_chunk: commit_custom_choice_snapshot(life_id, body, user, on_chunk=on_chunk))
 
 
 @app.get("/api/lives/{life_id}/timeline", response_model=TimelineResponse)

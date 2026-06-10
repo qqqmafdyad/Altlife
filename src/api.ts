@@ -1,4 +1,4 @@
-import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -72,15 +72,19 @@ async function streamRequest<T>(path: string, init: RequestInit, handlers: Strea
     if (event.type === 'error') throw new Error(event.payload);
   }
 
-  while (true) {
-    const { value, done } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const line of lines) consumeLine(line);
-    if (done) break;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) consumeLine(line);
+      if (done) break;
+    }
+    consumeLine(buffer);
+  } finally {
+    reader.releaseLock();
   }
-  consumeLine(buffer);
 
   if (!finalPayload) {
     throw new Error('生成结束，但没有收到最终人生档案。');
@@ -167,6 +171,10 @@ export function deleteAdminUser(userId: string) {
 
 export function listAdminModels() {
   return request<AdminModelConfig[]>('/api/admin/models');
+}
+
+export function getAdminModelUsage() {
+  return request<AdminModelUsageSummary>('/api/admin/models/usage');
 }
 
 export function updateAdminModel(tier: ModelTier, payload: AdminModelConfigUpdate) {

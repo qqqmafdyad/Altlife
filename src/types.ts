@@ -13,6 +13,7 @@ export type UserProfile = {
 
 export type AuthResponse = {
   user: UserProfile;
+  session_token?: string | null;
 };
 
 export type AdminUser = {
@@ -103,6 +104,8 @@ export type AdminModelConfig = {
   has_api_key: boolean;
   base_url: string | null;
   model: string | null;
+  input_cost_per_million: number;
+  output_cost_per_million: number;
   updated_at: string | null;
 };
 
@@ -111,6 +114,32 @@ export type AdminModelConfigUpdate = {
   api_key?: string | null;
   base_url?: string | null;
   model?: string | null;
+  input_cost_per_million?: number;
+  output_cost_per_million?: number;
+};
+
+export type AdminModelUsageTotals = {
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost: number;
+};
+
+export type AdminModelUsageByModel = AdminModelUsageTotals & {
+  tier: ModelTier;
+  model: string;
+};
+
+export type AdminModelUsageByUser = AdminModelUsageTotals & {
+  user_id: string;
+  username: string | null;
+};
+
+export type AdminModelUsageSummary = {
+  total: AdminModelUsageTotals;
+  by_model: AdminModelUsageByModel[];
+  by_user: AdminModelUsageByUser[];
 };
 
 export type LifeCreate = {
@@ -221,7 +250,22 @@ export type LifeSnapshot = {
   new_letter_notice?: SealedFutureLetterNotice | null;
 };
 
-export type PublicAnnualTurn = Omit<AnnualTurn, 'life_id' | 'hidden_state'>;
+export type PublicAnnualTurn = {
+  id: string;
+  year: number;
+  age: number;
+  public_state: PublicState;
+  world_news: NewsItem[];
+  local_change: LocalChange;
+  personal_event: string;
+  year_journal?: string | null;
+  rename_opportunity?: RenameOpportunity | null;
+  choices: Choice[];
+  selected_choice?: Choice | null;
+  applied_effect: Record<string, number>;
+  collapsed_branches: CollapsedBranch[];
+  premonition?: string | null;
+};
 
 export type PublicLife = Omit<Life, 'hidden_state'>;
 

@@ -60,7 +60,7 @@ class LifeCreate(BaseModel):
 
 
 class UserRegister(BaseModel):
-    username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_\-]+$")
+    username: str = Field(min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_\-一-鿿]+$")
     password: str = Field(min_length=8, max_length=128)
 
 
@@ -96,7 +96,7 @@ class AdminUser(BaseModel):
 
 
 class AdminUserCreate(BaseModel):
-    username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_\-]+$")
+    username: str = Field(min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_\-一-鿿]+$")
     password: str = Field(min_length=8, max_length=128)
     is_admin: bool = False
     beta_enabled: bool = False
@@ -104,7 +104,7 @@ class AdminUserCreate(BaseModel):
 
 
 class AdminUserUpdate(BaseModel):
-    username: str | None = Field(default=None, min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_\-]+$")
+    username: str | None = Field(default=None, min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_\-一-鿿]+$")
     password: str | None = Field(default=None, min_length=8, max_length=128)
     is_admin: bool | None = None
     beta_enabled: bool | None = None
@@ -133,6 +133,8 @@ class AdminModelConfig(BaseModel):
     has_api_key: bool = False
     base_url: str | None = None
     model: str | None = None
+    input_cost_per_million: float = 0
+    output_cost_per_million: float = 0
     updated_at: str | None = None
 
 
@@ -141,6 +143,32 @@ class AdminModelConfigUpdate(BaseModel):
     api_key: str | None = Field(default=None, max_length=4000)
     base_url: str | None = Field(default=None, max_length=300)
     model: str | None = Field(default=None, max_length=160)
+    input_cost_per_million: float | None = Field(default=None, ge=0, le=100000)
+    output_cost_per_million: float | None = Field(default=None, ge=0, le=100000)
+
+
+class AdminModelUsageTotals(BaseModel):
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    cost: float = 0
+
+
+class AdminModelUsageByModel(AdminModelUsageTotals):
+    tier: ModelTier
+    model: str
+
+
+class AdminModelUsageByUser(AdminModelUsageTotals):
+    user_id: str
+    username: str | None = None
+
+
+class AdminModelUsageSummary(BaseModel):
+    total: AdminModelUsageTotals
+    by_model: list[AdminModelUsageByModel]
+    by_user: list[AdminModelUsageByUser]
 
 
 class LifeShareInfo(BaseModel):

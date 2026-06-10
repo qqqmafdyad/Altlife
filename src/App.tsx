@@ -1,7 +1,7 @@
-import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
+import { CSSProperties, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
-import { archiveAdminLife, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getAdminLife, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminUser } from './api';
-import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
+import { archiveAdminLife, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getAdminLife, getAdminModelUsage, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminUser } from './api';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -32,7 +32,7 @@ const tierLabels: Record<ModelTier, string> = {
   low: '低级',
   mid: '中级',
   high: '高级',
-  diffusion: '扩散',
+  diffusion: '⚡️快速⚡️',
   ultra: '超高级',
   router: '智能路由'
 };
@@ -63,6 +63,24 @@ const chips = {
 
 type View = 'create' | 'year' | 'timeline' | 'death' | 'report' | 'admin';
 type SharedView = 'year' | 'timeline' | 'death' | 'report';
+type ChoiceTransitionPhase = 'fading' | 'centering' | 'waiting' | 'docking';
+type ChoiceTransitionRect = { left: number; top: number; width: number; height: number };
+type ChoiceTransition = { choice: Choice; phase: ChoiceTransitionPhase; sourceRect: ChoiceTransitionRect; targetRect: ChoiceTransitionRect | null };
+type ChoiceTransitionView = { selectedId: string; phase: ChoiceTransitionPhase } | null;
+
+const choiceFadeMs = 190;
+const choiceCenterMs = 560;
+const choiceMinimumWaitMs = 320;
+const choiceDockMs = 620;
+
+function rectFromElement(element: HTMLElement): ChoiceTransitionRect {
+  const rect = element.getBoundingClientRect();
+  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
 
 type GenerationDraft = {
   news: { category?: string; title?: string; summary?: string }[];
@@ -182,6 +200,7 @@ function App() {
   const [adminUsers, setAdminUsers] = useState<AdminUser[] | null>(null);
   const [adminLives, setAdminLives] = useState<AdminLifeSummary[] | null>(null);
   const [adminModels, setAdminModels] = useState<AdminModelConfig[] | null>(null);
+  const [adminModelUsage, setAdminModelUsage] = useState<AdminModelUsageSummary | null>(null);
   const [adminLifeDetail, setAdminLifeDetail] = useState<LifeSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -190,6 +209,10 @@ function App() {
   const [streamDiffusing, setStreamDiffusing] = useState(false);
   const [sealedNotice, setSealedNotice] = useState<SealedFutureLetterNotice | null>(null);
   const [deliveredLetters, setDeliveredLetters] = useState<DeliveredFutureLetter[]>([]);
+  const [choiceTransition, setChoiceTransition] = useState<ChoiceTransition | null>(null);
+  const dossierRef = useRef<HTMLDivElement | null>(null);
+  const mobileDossierRef = useRef<HTMLDivElement | null>(null);
+  const busyCountRef = useRef(0);
 
   useEffect(() => {
     if (shareToken) {
@@ -264,6 +287,7 @@ function App() {
   }
 
   async function guarded<T>(action: () => Promise<T>): Promise<T | undefined> {
+    busyCountRef.current += 1;
     setBusy(true);
     setError(null);
     try {
@@ -271,7 +295,10 @@ function App() {
     } catch (err) {
       setError(err instanceof Error ? err.message : '未知错误');
     } finally {
-      setBusy(false);
+      busyCountRef.current -= 1;
+      if (busyCountRef.current === 0) {
+        setBusy(false);
+      }
     }
   }
 
@@ -364,37 +391,63 @@ function App() {
     }
   }
 
-  async function onChoice(choice: Choice) {
-    if (!snapshot) return;
-    resetStream(`正在推演“${choice.title}”之后的一年...`);
-    const result = await guarded(() => submitChoiceStream(snapshot.life.id, choice.id, streamHandlers()));
-    if (result) {
-      absorbSnapshot(result);
-      setTimeline(null);
-      if (result.life.is_alive) setView('year');
-      else setView('death');
-      resetStream();
-      await refreshAfterGeneration();
-    }
+  function getDossierRect() {
+    const visibleDossier = dossierRef.current && window.getComputedStyle(dossierRef.current).display !== 'none' ? dossierRef.current : null;
+    const target = visibleDossier ?? mobileDossierRef.current;
+    return target ? rectFromElement(target) : null;
   }
 
-  async function onCustomCommit(choice: Choice) {
+  async function finishChoiceTransition(result: LifeSnapshot) {
+    const targetRect = getDossierRect();
+    setChoiceTransition((prev) => prev ? { ...prev, phase: 'docking', targetRect } : prev);
+    await wait(choiceDockMs);
+    absorbSnapshot(result);
+    setTimeline(null);
+    setView(result.life.is_alive ? 'year' : 'death');
+    resetStream();
+    setChoiceTransition(null);
+    await refreshAfterGeneration();
+  }
+
+  async function runChoiceTransition(choice: Choice, source: HTMLElement | null, action: () => Promise<LifeSnapshot>) {
+    if (choiceTransition || !snapshot) return;
+    const fallbackWidth = Math.min(window.innerWidth - 32, 340);
+    const sourceRect = source ? rectFromElement(source) : { left: (window.innerWidth - fallbackWidth) / 2, top: window.innerHeight * 0.28, width: fallbackWidth, height: 270 };
+    const startedAt = performance.now();
+    setChoiceTransition({ choice, phase: 'fading', sourceRect, targetRect: null });
+    const resultPromise = guarded(action);
+    await wait(choiceFadeMs);
+    setChoiceTransition((prev) => prev ? { ...prev, phase: 'centering' } : prev);
+    const result = await resultPromise;
+    if (!result) {
+      setChoiceTransition(null);
+      resetStream();
+      return;
+    }
+    const elapsed = performance.now() - startedAt;
+    await wait(Math.max(0, choiceFadeMs + choiceCenterMs + choiceMinimumWaitMs - elapsed));
+    setChoiceTransition((prev) => prev ? { ...prev, phase: 'waiting' } : prev);
+    await finishChoiceTransition(result);
+  }
+
+  async function onChoice(choice: Choice, source: HTMLElement | null) {
+    if (!snapshot) return;
+    resetStream(`正在推演“${choice.title}”之后的一年...`);
+    const lifeId = snapshot.life.id;
+    await runChoiceTransition(choice, source, () => submitChoiceStream(lifeId, choice.id, streamHandlers()));
+  }
+
+  async function onCustomCommit(choice: Choice, source: HTMLElement | null) {
     if (!snapshot) return;
     resetStream(`正在推演自定义选择“${choice.title}”...`);
-    const result = await guarded(() => commitCustomChoiceStream(snapshot.life.id, choice, streamHandlers()));
-    if (result) {
-      absorbSnapshot(result);
-      setTimeline(null);
-      if (result.life.is_alive) setView('year');
-      else setView('death');
-      resetStream();
-      await refreshAfterGeneration();
-    }
+    const lifeId = snapshot.life.id;
+    await runChoiceTransition(choice, source, () => commitCustomChoiceStream(lifeId, choice, streamHandlers()));
   }
 
   async function onRename(newName: string) {
     if (!snapshot) return null;
-    const result = await guarded(() => renameLife(snapshot.life.id, newName));
+    const lifeId = snapshot.life.id;
+    const result = await guarded(() => renameLife(lifeId, newName));
     if (result) {
       absorbSnapshot(result.snapshot);
       setTimeline(null);
@@ -413,12 +466,13 @@ function App() {
   }
 
   async function openAdmin() {
-    const result = await guarded(() => Promise.all([listAdminUsers(), listAdminLives(), listAdminModels()]));
+    const result = await guarded(() => Promise.all([listAdminUsers(), listAdminLives(), listAdminModels(), getAdminModelUsage()]));
     if (result) {
-      const [users, lives, models] = result;
+      const [users, lives, models, usage] = result;
       setAdminUsers(users);
       setAdminLives(lives);
       setAdminModels(models);
+      setAdminModelUsage(usage);
       setView('admin');
     }
   }
@@ -521,6 +575,8 @@ function App() {
     const result = await guarded(() => updateAdminModel(tier, payload));
     if (result) {
       setAdminModels((prev) => prev?.map((item) => item.tier === result.tier ? result : item) ?? [result]);
+      const usage = await guarded(() => getAdminModelUsage());
+      if (usage) setAdminModelUsage(usage);
       await refreshModelTier();
     }
   }
@@ -535,6 +591,22 @@ function App() {
   }
 
   const navDisabled = !snapshot;
+  const choiceTransitionView: ChoiceTransitionView = choiceTransition ? { selectedId: choiceTransition.choice.id, phase: choiceTransition.phase } : null;
+  const ghostWidth = choiceTransition ? Math.min(choiceTransition.sourceRect.width, window.innerWidth - 32) : 0;
+  const ghostHeight = choiceTransition ? choiceTransition.sourceRect.height : 0;
+  const ghostCenterX = choiceTransition ? Math.max(16, (window.innerWidth - ghostWidth) / 2) : 0;
+  const ghostCenterY = choiceTransition ? Math.max(18, (window.innerHeight - Math.min(ghostHeight, window.innerHeight - 56)) / 2) : 0;
+  const ghostTarget = choiceTransition?.targetRect ?? choiceTransition?.sourceRect;
+  const choiceTransitionStyle = choiceTransition ? {
+    '--choice-from-x': `${choiceTransition.sourceRect.left}px`,
+    '--choice-from-y': `${choiceTransition.sourceRect.top}px`,
+    '--choice-width': `${ghostWidth}px`,
+    '--choice-center-x': `${ghostCenterX}px`,
+    '--choice-center-y': `${ghostCenterY}px`,
+    '--choice-dossier-x': `${(ghostTarget?.left ?? 0) + (ghostTarget?.width ?? ghostWidth) / 2 - ghostWidth / 2}px`,
+    '--choice-dossier-y': `${(ghostTarget?.top ?? 0) + (ghostTarget?.height ?? ghostHeight) / 2 - ghostHeight / 2}px`
+  } as CSSProperties : undefined;
+  const shellClassName = choiceTransition ? `shell choice-transition-${choiceTransition.phase}` : 'shell';
 
   if (shareToken) {
     return (
@@ -571,7 +643,7 @@ function App() {
   }
 
   return (
-    <main className="shell">
+    <main className={shellClassName}>
       <aside className="sidebar">
         <div className="brand">
           <h1>AltLife</h1>
@@ -586,7 +658,7 @@ function App() {
           <NavButton number="05" active={view === 'report'} disabled={!snapshot || snapshot.life.is_alive} onClick={openReport}>报告</NavButton>
           {user?.is_admin && <NavButton number="06" active={view === 'admin'} onClick={openAdmin}>后台管理</NavButton>}
         </nav>
-        <div className="folder-card">
+        <div ref={dossierRef} className={choiceTransition?.phase === 'docking' ? 'folder-card is-receiving' : 'folder-card'}>
           <Archive size={28} />
           <strong>ALT-LIFE DOSSIER</strong>
           <small>{snapshot ? snapshot.life.id.slice(0, 8).toUpperCase() : '未建档'}</small>
@@ -602,7 +674,7 @@ function App() {
         {!authLoading && !user && <AuthPanel busy={busy} onSubmit={onAuth} />}
         {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} savedLives={savedLives} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={copyShareLink} />}
         {user && view === 'year' && snapshot?.current_turn && (
-          <AnnualChoice turn={snapshot.current_turn} life={snapshot.life} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} onChoice={onChoice} onParseCustom={async (text) => {
+          <AnnualChoice turn={snapshot.current_turn} life={snapshot.life} busy={busy} transition={choiceTransitionView} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} onChoice={onChoice} onParseCustom={async (text) => {
             const preview = await parseCustomChoice(snapshot.life.id, text);
             if (preview.rename_opportunity) {
               absorbSnapshot({ ...snapshot, current_turn: { ...snapshot.current_turn!, rename_opportunity: preview.rename_opportunity } });
@@ -614,11 +686,13 @@ function App() {
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
-        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} models={adminModels} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onOpenLife={onAdminLifeOpen} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} onReviveLife={onAdminLifeRevive} onSaveModel={onAdminModelUpdate} />}
+        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} models={adminModels} modelUsage={adminModelUsage} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onOpenLife={onAdminLifeOpen} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} onReviveLife={onAdminLifeRevive} onSaveModel={onAdminModelUpdate} />}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
       {adminLifeDetail && <AdminLifeEditorModal snapshot={adminLifeDetail} busy={busy} onClose={() => setAdminLifeDetail(null)} onSave={onAdminLifeUpdate} onRevive={onAdminLifeRevive} />}
+      {choiceTransition && <div ref={mobileDossierRef} className={choiceTransition.phase === 'docking' ? 'mobile-dossier-dock is-receiving' : 'mobile-dossier-dock'}><Archive size={18} /><span>DOSSIER</span></div>}
+      {choiceTransition && choiceTransitionStyle && <ChoiceTransitionCard transition={choiceTransition} style={choiceTransitionStyle} />}
     </main>
   );
 }
@@ -757,7 +831,7 @@ function ChipGroup({ title, values, selected, onToggle }: { title: string; value
   return <div className="chip-group wide"><span>{title}</span><div>{values.map((value) => <button type="button" className={selected.includes(value) ? 'chip selected' : 'chip'} key={value} onClick={() => onToggle(value)}>{value}</button>)}</div></div>;
 }
 
-function AnnualChoice({ turn, life, busy, streamStatus, streamBuffer, streamDiffusing, onChoice, onParseCustom, onCustomCommit, onRename, onTimeline }: { turn: AnnualTurn; life: Life; busy: boolean; streamStatus: string; streamBuffer: string; streamDiffusing: boolean; onChoice: (choice: Choice) => void; onParseCustom: (text: string) => Promise<CustomChoicePreview>; onCustomCommit: (choice: Choice) => void; onRename: (newName: string) => Promise<RenameResult | null>; onTimeline: () => void }) {
+function AnnualChoice({ turn, life, busy, transition, streamStatus, streamBuffer, streamDiffusing, onChoice, onParseCustom, onCustomCommit, onRename, onTimeline }: { turn: AnnualTurn; life: Life; busy: boolean; transition: ChoiceTransitionView; streamStatus: string; streamBuffer: string; streamDiffusing: boolean; onChoice: (choice: Choice, source: HTMLElement | null) => void; onParseCustom: (text: string) => Promise<CustomChoicePreview>; onCustomCommit: (choice: Choice, source: HTMLElement | null) => void; onRename: (newName: string) => Promise<RenameResult | null>; onTimeline: () => void }) {
   const [customText, setCustomText] = useState('');
   const [preview, setPreview] = useState<CustomChoicePreview | null>(null);
   const [customBusy, setCustomBusy] = useState(false);
@@ -765,6 +839,7 @@ function AnnualChoice({ turn, life, busy, streamStatus, streamBuffer, streamDiff
   const [renameOpen, setRenameOpen] = useState(false);
   const sortedStats = useMemo(() => Object.entries(turn.public_state), [turn.public_state]);
   const renameDisabled = busy || life.rename_count >= 3;
+  const transitionActive = Boolean(transition);
 
   useEffect(() => {
     setCustomText('');
@@ -777,6 +852,8 @@ function AnnualChoice({ turn, life, busy, streamStatus, streamBuffer, streamDiff
     setCustomBusy(true);
     try {
       setPreview(await onParseCustom(customText));
+    } catch (err) {
+      setPreview({ accepted: false, reason: err instanceof Error ? err.message : '解析失败', choice: null });
     } finally {
       setCustomBusy(false);
     }
@@ -804,13 +881,19 @@ function AnnualChoice({ turn, life, busy, streamStatus, streamBuffer, streamDiff
         )}
         <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="year" diffusing={streamDiffusing} />
         <h2>你的选择</h2>
-        <div className="choices-grid">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled={busy} onChoose={() => onChoice(choice)} />)}</div>
+        <div className={transitionActive ? 'choices-grid transition-active' : 'choices-grid'}>
+          {turn.choices.map((choice) => {
+            const selected = transition?.selectedId === choice.id;
+            const className = transitionActive ? selected ? 'is-selected-shell' : 'is-fading' : undefined;
+            return <ChoiceCard key={choice.id} choice={choice} disabled={busy || transitionActive} className={className} onChoose={(source) => onChoice(choice, source)} />;
+          })}
+        </div>
         <div className="custom-box">
           <FileSearch size={18} />
           <input value={customText} onChange={(event) => setCustomText(event.target.value)} placeholder="输入自定义选择，例如：离开家乡去学习电影剪辑" />
           <button onClick={parse} disabled={customBusy}>{customBusy ? '解析中' : '解析'}</button>
         </div>
-        {preview && <div className="preview"><strong>{preview.accepted ? '可执行' : '不可执行'}</strong><p>{preview.reason}</p>{preview.choice && <ChoiceCard choice={preview.choice} disabled={busy} onChoose={() => onCustomCommit(preview.choice!)} />}</div>}
+        {preview && <div className="preview"><strong>{preview.accepted ? '可执行' : '不可执行'}</strong><p>{preview.reason}</p>{preview.choice && <ChoiceCard choice={preview.choice} disabled={busy || transitionActive} className={transition?.selectedId === preview.choice.id ? 'is-selected-shell' : undefined} onChoose={(source) => onCustomCommit(preview.choice!, source)} />}</div>}
         {showStats && <StatsSheet stats={sortedStats} onClose={() => setShowStats(false)} />}
         {renameOpen && <RenameModal currentName={life.profile.name} age={life.age} onSubmit={onRename} onClose={() => setRenameOpen(false)} />}
       </section>
@@ -1025,6 +1108,18 @@ function AdminLifeEditorModal({ snapshot, busy, onClose, onSave, onRevive }: { s
   const [epitaph, setEpitaph] = useState(life.epitaph ?? '');
   const [publicState, setPublicState] = useState<Record<string, number>>(life.public_state);
   const [hiddenState, setHiddenState] = useState<Record<string, number>>(life.hidden_state);
+
+  useEffect(() => {
+    setCurrentYear(life.current_year);
+    setAge(life.age);
+    setIsAlive(life.is_alive);
+    setRenameCount(life.rename_count);
+    setDeathYear(life.death_year?.toString() ?? '');
+    setDeathCause(life.death_cause ?? '');
+    setEpitaph(life.epitaph ?? '');
+    setPublicState(life.public_state);
+    setHiddenState(life.hidden_state);
+  }, [snapshot]);
   const publicEntries = useMemo(() => Object.entries(publicState), [publicState]);
   const hiddenEntries = useMemo(() => Object.entries(hiddenState), [hiddenState]);
 
@@ -1119,8 +1214,13 @@ function StatsSheet({ stats, onClose }: { stats: [string, number][]; onClose: ()
   return <div className="stats-sheet" role="dialog" aria-modal="true"><button className="sheet-scrim" aria-label="关闭属性详情" onClick={onClose} /><section className="sheet-panel paper"><header><h2>属性详情</h2><button aria-label="关闭属性详情" onClick={onClose}><X size={18} /></button></header><div className="sheet-tabs"><span className="active">公开属性</span><span>隐藏属性</span></div><div className="stats-list sheet-stats">{stats.map(([key, value]) => <Stat key={key} label={attrLabels[key] ?? key} value={value} />)}</div></section></div>;
 }
 
-function ChoiceCard({ choice, disabled, onChoose }: { choice: Choice; disabled: boolean; onChoose: () => void }) {
-  return <article className={`choice-card ${choice.category}`}><div><span>{categoryLabels[choice.category]}</span><strong>{choice.title}</strong></div><p>{choice.description}</p><dl><dt>收益</dt><dd>{choice.potential_gain}</dd><dt>代价</dt><dd>{choice.potential_cost}</dd></dl><EffectList effect={choice.estimated_effect} /><button disabled={disabled} onClick={onChoose}>选择这条路</button></article>;
+function ChoiceTransitionCard({ transition, style }: { transition: ChoiceTransition; style: CSSProperties }) {
+  return <ChoiceCard choice={transition.choice} disabled className={`choice-transition-card ${transition.phase}`} style={style} onChoose={() => undefined} />;
+}
+
+function ChoiceCard({ choice, disabled, onChoose, className = '', style }: { choice: Choice; disabled: boolean; onChoose: (source: HTMLElement | null) => void; className?: string; style?: CSSProperties }) {
+  const articleRef = useRef<HTMLElement | null>(null);
+  return <article ref={articleRef} style={style} className={`choice-card ${choice.category}${className ? ` ${className}` : ''}`}><div><span>{categoryLabels[choice.category]}</span><strong>{choice.title}</strong></div><p>{choice.description}</p><dl><dt>收益</dt><dd>{choice.potential_gain}</dd><dt>代价</dt><dd>{choice.potential_cost}</dd></dl><EffectList effect={choice.estimated_effect} /><button disabled={disabled} onClick={() => onChoose(articleRef.current)}>选择这条路</button></article>;
 }
 
 function EffectList({ effect }: { effect: Record<string, number> }) {
@@ -1138,7 +1238,15 @@ function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null
   return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
-function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onOpenLife, onArchiveLife, onDeleteLife, onReviveLife, onSaveModel }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; models: AdminModelConfig[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onOpenLife: (lifeId: string) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void; onReviveLife: (lifeId: string) => void; onSaveModel: (tier: ModelTier, payload: AdminModelConfigUpdate) => void }) {
+function formatTokens(value: number) {
+  return new Intl.NumberFormat('zh-CN').format(value);
+}
+
+function formatCost(value: number) {
+  return `$${value.toFixed(4)}`;
+}
+
+function AdminPanel({ users, lives, models, modelUsage, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onOpenLife, onArchiveLife, onDeleteLife, onReviveLife, onSaveModel }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; models: AdminModelConfig[] | null; modelUsage: AdminModelUsageSummary | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onOpenLife: (lifeId: string) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void; onReviveLife: (lifeId: string) => void; onSaveModel: (tier: ModelTier, payload: AdminModelConfigUpdate) => void }) {
   const [activeTab, setActiveTab] = useState<'users' | 'lives' | 'models'>('users');
   const [selectedUserId, setSelectedUserId] = useState('');
   const [includeArchived, setIncludeArchived] = useState(true);
@@ -1209,7 +1317,7 @@ function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreat
           </div>
           {showCreate && (
             <form className="admin-create-form" onSubmit={handleCreate}>
-              <input type="text" placeholder="用户名（3-32位）" value={newUsername} onChange={(event) => setNewUsername(event.target.value)} required minLength={3} maxLength={32} pattern="^[A-Za-z0-9_\-]+$" />
+              <input type="text" placeholder="用户名（2-32位，支持中文）" value={newUsername} onChange={(event) => setNewUsername(event.target.value)} required minLength={2} maxLength={32} pattern="^[A-Za-z0-9_\-一-鿿]+$" />
               <input type="password" placeholder="密码（至少8位）" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required minLength={8} maxLength={128} />
               <label className="admin-toggle"><input type="checkbox" checked={newIsAdmin} onChange={(event) => setNewIsAdmin(event.target.checked)} /><span>管理员</span></label>
               <label className="admin-toggle"><input type="checkbox" checked={newBeta} onChange={(event) => setNewBeta(event.target.checked)} /><span>Beta</span></label>
@@ -1319,13 +1427,16 @@ function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreat
         </div>
       )}
       {activeTab === 'models' && (
-        <div className="admin-models">
+        <div className="admin-model-section">
           {!models ? (
             <EmptyState icon={<Settings />} text="模型配置尚未载入" action="读取模型" onAction={onLoad} />
           ) : (
             <>
-              <header><span>级别</span><span>状态</span><span>Base URL</span><span>模型</span><span>密钥</span><span>操作</span></header>
-              {models.map((model) => <AdminModelRow key={model.tier} config={model} busy={busy} onSave={onSaveModel} />)}
+              {modelUsage && <AdminModelUsage usage={modelUsage} />}
+              <div className="admin-models">
+                <header><span>级别</span><span>状态</span><span>Base URL</span><span>模型</span><span>输入价</span><span>输出价</span><span>密钥</span><span>操作</span></header>
+                {models.map((model) => <AdminModelRow key={model.tier} config={model} busy={busy} onSave={onSaveModel} />)}
+              </div>
             </>
           )}
         </div>
@@ -1334,25 +1445,74 @@ function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreat
   );
 }
 
+function AdminModelUsage({ usage }: { usage: AdminModelUsageSummary }) {
+  const metrics = [
+    ['请求数', formatTokens(usage.total.requests)],
+    ['输入 Tokens', formatTokens(usage.total.input_tokens)],
+    ['输出 Tokens', formatTokens(usage.total.output_tokens)],
+    ['总 Tokens', formatTokens(usage.total.total_tokens)],
+    ['总费用', formatCost(usage.total.cost)]
+  ];
+  return (
+    <div className="admin-usage">
+      <div className="admin-usage-metrics">
+        {metrics.map(([label, value]) => <div key={label} className="admin-usage-metric"><span>{label}</span><strong>{value}</strong></div>)}
+      </div>
+      <div className="admin-usage-tables">
+        <section>
+          <h3>按模型</h3>
+          <div className="admin-usage-table by-model">
+            <header><span>级别</span><span>模型</span><span>请求</span><span>输入</span><span>输出</span><span>总量</span><span>费用</span></header>
+            {usage.by_model.length === 0 ? <p>暂无用量记录</p> : usage.by_model.map((item) => (
+              <article key={`${item.tier}-${item.model}`}>
+                <span>{tierLabels[item.tier]}</span><strong>{item.model}</strong><span>{formatTokens(item.requests)}</span><span>{formatTokens(item.input_tokens)}</span><span>{formatTokens(item.output_tokens)}</span><span>{formatTokens(item.total_tokens)}</span><span>{formatCost(item.cost)}</span>
+              </article>
+            ))}
+          </div>
+        </section>
+        <section>
+          <h3>按用户</h3>
+          <div className="admin-usage-table by-user">
+            <header><span>用户</span><span>请求</span><span>输入</span><span>输出</span><span>总量</span><span>费用</span></header>
+            {usage.by_user.length === 0 ? <p>暂无用量记录</p> : usage.by_user.map((item) => (
+              <article key={item.user_id}>
+                <strong>{item.username ?? item.user_id.slice(0, 8)}</strong><span>{formatTokens(item.requests)}</span><span>{formatTokens(item.input_tokens)}</span><span>{formatTokens(item.output_tokens)}</span><span>{formatTokens(item.total_tokens)}</span><span>{formatCost(item.cost)}</span>
+              </article>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
 function AdminModelRow({ config, busy, onSave }: { config: AdminModelConfig; busy: boolean; onSave: (tier: ModelTier, payload: AdminModelConfigUpdate) => void }) {
   const [enabled, setEnabled] = useState(config.enabled);
   const [baseUrl, setBaseUrl] = useState(config.base_url ?? '');
   const [modelName, setModelName] = useState(config.model ?? '');
+  const [inputCost, setInputCost] = useState(String(config.input_cost_per_million));
+  const [outputCost, setOutputCost] = useState(String(config.output_cost_per_million));
   const [apiKey, setApiKey] = useState('');
 
   useEffect(() => {
     setEnabled(config.enabled);
     setBaseUrl(config.base_url ?? '');
     setModelName(config.model ?? '');
+    setInputCost(String(config.input_cost_per_million));
+    setOutputCost(String(config.output_cost_per_million));
     setApiKey('');
   }, [config]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    const inputPrice = Number.parseFloat(inputCost);
+    const outputPrice = Number.parseFloat(outputCost);
     const payload: AdminModelConfigUpdate = {
       enabled,
       base_url: baseUrl.trim() || null,
-      model: modelName.trim() || null
+      model: modelName.trim() || null,
+      input_cost_per_million: Number.isFinite(inputPrice) && inputPrice >= 0 ? inputPrice : 0,
+      output_cost_per_million: Number.isFinite(outputPrice) && outputPrice >= 0 ? outputPrice : 0
     };
     if (apiKey.trim()) payload.api_key = apiKey.trim();
     onSave(config.tier, payload);
@@ -1364,6 +1524,8 @@ function AdminModelRow({ config, busy, onSave }: { config: AdminModelConfig; bus
       <label className="admin-toggle"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => setEnabled(event.target.checked)} /><span>{enabled ? '启用' : '禁用'}</span></label>
       <input value={baseUrl} placeholder="默认 Base URL" onChange={(event) => setBaseUrl(event.target.value)} maxLength={300} />
       <input value={modelName} placeholder="默认模型名" onChange={(event) => setModelName(event.target.value)} maxLength={160} />
+      <input type="number" min={0} step="0.0001" value={inputCost} placeholder="输入 $/1M" onChange={(event) => setInputCost(event.target.value)} />
+      <input type="number" min={0} step="0.0001" value={outputCost} placeholder="输出 $/1M" onChange={(event) => setOutputCost(event.target.value)} />
       <input type="password" value={apiKey} placeholder={config.has_api_key ? '已配置，留空不改' : '未配置 API key'} onChange={(event) => setApiKey(event.target.value)} maxLength={4000} />
       <div className="admin-actions"><button className="primary small" disabled={busy}>保存</button></div>
     </form>
@@ -1375,8 +1537,11 @@ function DeathPanel({ snapshot, onReport, onRestart }: { snapshot: LifeSnapshot;
 }
 
 function ReportPanel({ report, onLoad }: { report: LifeReport | null; onLoad: () => void }) {
+  const jsonUrl = useMemo(() => report ? URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' })) : '', [report]);
+  useEffect(() => {
+    return () => { if (jsonUrl) URL.revokeObjectURL(jsonUrl); };
+  }, [jsonUrl]);
   if (!report) return <EmptyState icon={<Download />} text="终局报告尚未生成" action="生成报告" onAction={onLoad} />;
-  const jsonUrl = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
   return <Panel eyebrow="05 报告" title="人生档案报告" subtitle="导出并分享你的完整人生档案。"><div className="report-layout"><article className="report-body"><h3>人生概述</h3><p>{report.world_evaluation}</p><h3>人生关键词</h3><div className="tag-line">{report.keywords.map((keyword) => <span key={keyword}>{attrLabels[keyword] ?? keyword}</span>)}</div><ReportList title="主要成就" items={report.achievements} /><ReportList title="主要遗憾" items={report.regrets} /><ReportList title="重要转折点" items={report.turning_points} /><ReportList title="最重要的选择" items={report.most_important_choices} /><ReportList title="完整时间线" items={report.full_timeline} /></article><aside className="report-preview"><strong>AltLife</strong><span>人生档案报告</span><small>{report.birth_year}-{report.death_year}</small><blockquote>{report.epitaph}</blockquote><a className="primary download" href={jsonUrl} download="altlife-report.json"><Download size={16} />导出 JSON</a><button onClick={() => window.print()}>打印报告</button></aside></div></Panel>;
 }
 

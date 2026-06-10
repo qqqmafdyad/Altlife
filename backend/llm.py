@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import os
 import random
+import uuid
 from typing import Any, Callable
 
+from . import store
 from .model_config import ModelTier, get_model_config, is_quota_model_tier
 from .models import Choice, Life, LocalChange, NewsItem, RenameOpportunity
 
@@ -248,49 +250,91 @@ def _parse_json_object(text: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _usage_tokens(usage: Any) -> tuple[int, int, int] | None:
+    if not usage:
+        return None
+    if isinstance(usage, dict):
+        input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        total_tokens = int(usage.get("total_tokens") or input_tokens + output_tokens)
+    else:
+        input_tokens = int(getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", None) or 0)
+        output_tokens = int(getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", None) or 0)
+        total_tokens = int(getattr(usage, "total_tokens", None) or input_tokens + output_tokens)
+    if total_tokens <= 0:
+        return None
+    return input_tokens, output_tokens, total_tokens
+
+
+def _record_usage(tier: ModelTier, model: str, usage_context: dict[str, str] | None, usage: Any) -> None:
+    tokens = _usage_tokens(usage)
+    if not usage_context or tokens is None:
+        return
+    input_tokens, output_tokens, total_tokens = tokens
+    store.record_model_usage_event(
+        {
+            "id": str(uuid.uuid4()),
+            "user_id": usage_context["user_id"],
+            "tier": tier,
+            "model": model,
+            "request_type": usage_context.get("request_type") or "unknown",
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+        }
+    )
+
+
+async def _create_stream(client: Any, request_options: dict[str, Any], include_usage: bool) -> Any:
+    options = dict(request_options)
+    if include_usage:
+        options["stream_options"] = {"include_usage": True}
+    return await client.chat.completions.create(**options)
+
+
 async def _stream_chat_json(
     tier: ModelTier,
     messages: list[dict[str, str]],
     max_tokens: int,
     on_chunk: Callable[[str], None] | None = None,
-    on_diffusion: Callable[[str], None] | None = None,
+    usage_context: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     config = get_model_config(tier)
-    diffusing = tier == "diffusion"
-    request_options: dict[str, Any] = {}
-    if diffusing:
-        request_options["extra_body"] = {"diffusing": True, "reasoning_effort": "low"}
+    request_options: dict[str, Any] = {
+        "model": config.model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": 0.8,
+        "stream": True,
+        "response_format": {"type": "json_object"},
+    }
     async with _openai_client(tier) as client:
-        stream = await client.chat.completions.create(
-            model=config.model,
-            messages=messages,  # type: ignore[arg-type]
-            max_tokens=max_tokens,
-            temperature=0.8,
-            stream=True,
-            response_format={"type": "json_object"},
-            **request_options,
-        )
+        try:
+            stream = await _create_stream(client, request_options, include_usage=True)
+        except Exception:
+            stream = await _create_stream(client, request_options, include_usage=False)
         chunks: list[str] = []
-        latest_json: dict[str, Any] | None = None
+        usage: Any = None
         async for event in stream:
+            event_usage = getattr(event, "usage", None)
+            if event_usage:
+                usage = event_usage
+            if not event.choices:
+                continue
             delta = event.choices[0].delta.content
             if not delta:
                 continue
-            if diffusing:
-                if on_diffusion:
-                    on_diffusion(delta)
-                parsed = _parse_json_object(delta)
-                if parsed is not None:
-                    latest_json = parsed
-            else:
-                chunks.append(delta)
-                if on_chunk:
-                    on_chunk(delta)
-    if diffusing:
-        if latest_json is None:
-            raise ValueError("Diffusion stream ended without a valid JSON object")
-        return latest_json
-    return json.loads("".join(chunks))
+            chunks.append(delta)
+            if on_chunk:
+                on_chunk(delta)
+    _record_usage(tier, config.model, usage_context, usage)
+    raw = "".join(chunks)
+    if not raw.strip():
+        raise ValueError("LLM returned empty response")
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"LLM returned invalid JSON: {raw[:200]}") from exc
 
 
 def retry_tiers(model_tier: ModelTier) -> list[ModelTier]:
@@ -304,14 +348,14 @@ async def _chat_json_with_retries(
     messages: list[dict[str, str]],
     max_tokens: int,
     on_chunk: Callable[[str], None] | None = None,
-    on_diffusion: Callable[[str], None] | None = None,
+    usage_context: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     last_error: Exception | None = None
     for tier in retry_tiers(model_tier):
         if not get_model_config(tier).configured:
             continue
         try:
-            return await _stream_chat_json(tier, messages, max_tokens, on_chunk=on_chunk, on_diffusion=on_diffusion)
+            return await _stream_chat_json(tier, messages, max_tokens, on_chunk=on_chunk, usage_context=usage_context)
         except Exception as exc:
             last_error = exc
     if last_error:
@@ -367,7 +411,7 @@ def detect_rename_opportunity(text: str, trigger: str = "bad_name") -> RenameOpp
     return None
 
 
-async def approve_rename(life: Life, new_name: str, opportunity: RenameOpportunity, model_tier: ModelTier) -> dict[str, Any]:
+async def approve_rename(life: Life, new_name: str, opportunity: RenameOpportunity, model_tier: ModelTier, usage_context: dict[str, str] | None = None) -> dict[str, Any]:
     if life.age >= 18:
         return {"approved": True, "reason": "你已经成年，可以自己决定如何命名自己。"}
     if get_model_config(model_tier).configured:
@@ -391,6 +435,7 @@ async def approve_rename(life: Life, new_name: str, opportunity: RenameOpportuni
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
                 ],
                 max_tokens=500,
+                usage_context=usage_context,
             )
             return {
                 "approved": bool(result.get("approved")),
@@ -408,25 +453,26 @@ async def generate_year(
     history: list[dict[str, Any]],
     model_tier: ModelTier,
     on_chunk: Callable[[str], None] | None = None,
-    on_diffusion: Callable[[str], None] | None = None,
+    usage_context: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     if not get_model_config(model_tier).configured:
         if on_chunk:
             on_chunk("使用本地生成器创建年度档案...")
         return fallback_year(life, history)
     try:
+        rules = [
+            "Generate 1-3 world_news items.",
+            "Generate one local_change, one personal_event, and one year_journal.",
+            "year_journal must be first-person Chinese, 2-4 sentences, summarizing what happened this year without mentioning stat changes.",
+            "Generate 4-6 choices covering stable, adventure, avoidance, relationship, self, black_swan where appropriate.",
+            "Choice ids must be C1, C2, C3...",
+            "Use Chinese narrative text.",
+        ]
         payload = {
             "life": life.model_dump(),
             "recent_history": history[-5:],
             "required_schema": YEAR_SCHEMA_HINT,
-            "rules": [
-                "Generate 1-3 world_news items.",
-                "Generate one local_change, one personal_event, and one year_journal.",
-                "year_journal must be first-person Chinese, 2-4 sentences, summarizing what happened this year without mentioning stat changes.",
-                "Generate 4-6 choices covering stable, adventure, avoidance, relationship, self, black_swan where appropriate.",
-                "Choice ids must be C1, C2, C3...",
-                "Use Chinese narrative text.",
-            ],
+            "rules": rules,
         }
         result = await _chat_json_with_retries(
             model_tier,
@@ -436,14 +482,14 @@ async def generate_year(
             ],
             max_tokens=2600,
             on_chunk=on_chunk,
-            on_diffusion=on_diffusion,
+            usage_context=usage_context,
         )
         return _normalize_year(result)
     except Exception:
         return fallback_year(life, history)
 
 
-async def generate_future_letter(life: Life, turn: Any, deliver_age: int, model_tier: ModelTier) -> dict[str, Any]:
+async def generate_future_letter(life: Life, turn: Any, deliver_age: int, model_tier: ModelTier, usage_context: dict[str, str] | None = None) -> dict[str, Any]:
     deliver_year = life.profile.birth_year + deliver_age
     if get_model_config(model_tier).configured:
         try:
@@ -467,6 +513,7 @@ async def generate_future_letter(life: Life, turn: Any, deliver_age: int, model_
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
                 ],
                 max_tokens=1100,
+                usage_context=usage_context,
             )
             return _normalize_future_letter(result, deliver_age, deliver_year)
         except Exception:
@@ -474,7 +521,7 @@ async def generate_future_letter(life: Life, turn: Any, deliver_age: int, model_
     return fallback_future_letter(life, turn, deliver_age, deliver_year)
 
 
-async def generate_death_summary(life: Life, turn: Any, selected: Choice, fallback_cause: str | None, model_tier: ModelTier) -> dict[str, str]:
+async def generate_death_summary(life: Life, turn: Any, selected: Choice, fallback_cause: str | None, model_tier: ModelTier, usage_context: dict[str, str] | None = None) -> dict[str, str]:
     if get_model_config(model_tier).configured:
         try:
             payload = {
@@ -498,6 +545,7 @@ async def generate_death_summary(life: Life, turn: Any, selected: Choice, fallba
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
                 ],
                 max_tokens=800,
+                usage_context=usage_context,
             )
             return _normalize_death_summary(result, life, fallback_cause)
         except Exception:
@@ -538,7 +586,8 @@ def _normalize_future_letter(data: dict[str, Any], deliver_age: int, deliver_yea
 
 
 def fallback_death_summary(life: Life, fallback_cause: str | None) -> dict[str, str]:
-    strongest = max([key for key in life.public_state if key != "risk"], key=lambda key: life.public_state.get(key, 0))
+    non_risk_keys = [key for key in life.public_state if key != "risk"]
+    strongest = max(non_risk_keys, key=lambda key: life.public_state.get(key, 0)) if non_risk_keys else "health"
     labels = {
         "health": "曾认真活在身体里",
         "mental": "在风暴中保留了内心的房间",
@@ -573,10 +622,10 @@ def _normalize_death_summary(data: dict[str, Any], life: Life, fallback_cause: s
     }
 
 
-async def parse_custom_choice(life: Life, text: str, model_tier: ModelTier) -> dict[str, Any]:
+async def parse_custom_choice(life: Life, text: str, model_tier: ModelTier, usage_context: dict[str, str] | None = None) -> dict[str, Any]:
     if get_model_config(model_tier).configured:
         try:
-            result = await _chat_json_with_retries(model_tier, _custom_choice_messages(life, text), max_tokens=1200)
+            result = await _chat_json_with_retries(model_tier, _custom_choice_messages(life, text), max_tokens=1200, usage_context=usage_context)
             if not result.get("accepted"):
                 return {"accepted": False, "reason": result.get("reason", "这个选择暂时不可执行。"), "choice": None, "rename_opportunity": detect_rename_opportunity(text, "custom")}
             choice = Choice.model_validate(result["choice"])
@@ -594,7 +643,7 @@ async def parse_custom_choice(life: Life, text: str, model_tier: ModelTier) -> d
         category = "adventure"
         risk = 66
         effect.update({"career": 4, "wealth": -3, "risk": 8})
-    if any(word in text for word in ["朋友", "家人", "恋人", "关系"]):
+    elif any(word in text for word in ["朋友", "家人", "恋人", "关系"]):
         category = "relationship"
         risk = 28
         effect.update({"social": 5, "family": 3, "freedom": -2})
