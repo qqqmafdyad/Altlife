@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
 import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
-import { archiveAdminLife, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminUser } from './api';
-import type { AdminLifeSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
+import { archiveAdminLife, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getAdminLife, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminUser } from './api';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -180,6 +180,7 @@ function App() {
   const [modelTier, setModelTier] = useState<ModelTierStatus | null>(null);
   const [adminUsers, setAdminUsers] = useState<AdminUser[] | null>(null);
   const [adminLives, setAdminLives] = useState<AdminLifeSummary[] | null>(null);
+  const [adminLifeDetail, setAdminLifeDetail] = useState<LifeSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState('');
@@ -416,6 +417,38 @@ function App() {
     if (result) setAdminLives(result);
   }
 
+  async function syncAdminLife(snapshotResult: LifeSnapshot) {
+    const life = snapshotResult.life;
+    const target = adminLives?.find((item) => item.id === life.id);
+    setAdminLifeDetail(snapshotResult);
+    setAdminLives((prev) => prev?.map((item) => item.id === life.id ? { ...item, name: life.profile.name, birth_year: life.profile.birth_year, current_year: life.current_year, age: life.age, is_alive: life.is_alive } : item) ?? null);
+    if (target?.user_id === user?.id) {
+      const refreshed = await guarded(() => listMyLives());
+      if (refreshed) setSavedLives(refreshed);
+    }
+    if (snapshot?.life.id === life.id) {
+      absorbSnapshot(snapshotResult);
+      setTimeline(null);
+      setReport(null);
+      if (life.is_alive && view === 'death') setView('year');
+    }
+  }
+
+  async function onAdminLifeOpen(lifeId: string) {
+    const result = await guarded(() => getAdminLife(lifeId));
+    if (result) setAdminLifeDetail(result);
+  }
+
+  async function onAdminLifeUpdate(lifeId: string, payload: AdminLifeUpdate) {
+    const result = await guarded(() => updateAdminLife(lifeId, payload));
+    if (result) await syncAdminLife(result);
+  }
+
+  async function onAdminLifeRevive(lifeId: string) {
+    const result = await guarded(() => reviveAdminLife(lifeId));
+    if (result) await syncAdminLife(result);
+  }
+
   async function onAdminLifeArchive(lifeId: string, archived: boolean) {
     const result = await guarded(() => archived ? archiveAdminLife(lifeId) : unarchiveAdminLife(lifeId));
     if (result) {
@@ -446,6 +479,7 @@ function App() {
         setReport(null);
         setView('create');
       }
+      if (adminLifeDetail?.life.id === lifeId) setAdminLifeDetail(null);
     }
   }
 
@@ -561,10 +595,11 @@ function App() {
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
-        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} />}
+        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onOpenLife={onAdminLifeOpen} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} onReviveLife={onAdminLifeRevive} />}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
+      {adminLifeDetail && <AdminLifeEditorModal snapshot={adminLifeDetail} busy={busy} onClose={() => setAdminLifeDetail(null)} onSave={onAdminLifeUpdate} onRevive={onAdminLifeRevive} />}
     </main>
   );
 }
@@ -959,6 +994,107 @@ function DeliveredFutureLettersModal({ letters, onClose }: { letters: DeliveredF
   );
 }
 
+function AdminLifeEditorModal({ snapshot, busy, onClose, onSave, onRevive }: { snapshot: LifeSnapshot; busy: boolean; onClose: () => void; onSave: (lifeId: string, payload: AdminLifeUpdate) => Promise<void>; onRevive: (lifeId: string) => Promise<void> }) {
+  const life = snapshot.life;
+  const [currentYear, setCurrentYear] = useState(life.current_year);
+  const [age, setAge] = useState(life.age);
+  const [isAlive, setIsAlive] = useState(life.is_alive);
+  const [renameCount, setRenameCount] = useState(life.rename_count);
+  const [deathYear, setDeathYear] = useState(life.death_year?.toString() ?? '');
+  const [deathCause, setDeathCause] = useState(life.death_cause ?? '');
+  const [epitaph, setEpitaph] = useState(life.epitaph ?? '');
+  const [publicState, setPublicState] = useState<Record<string, number>>(life.public_state);
+  const [hiddenState, setHiddenState] = useState<Record<string, number>>(life.hidden_state);
+  const publicEntries = useMemo(() => Object.entries(publicState), [publicState]);
+  const hiddenEntries = useMemo(() => Object.entries(hiddenState), [hiddenState]);
+
+  function setStat(kind: 'public' | 'hidden', key: string, value: number) {
+    const setter = kind === 'public' ? setPublicState : setHiddenState;
+    setter((prev) => ({ ...prev, [key]: value }));
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const payload: AdminLifeUpdate = {
+      current_year: currentYear,
+      age,
+      is_alive: isAlive,
+      public_state: publicState,
+      hidden_state: hiddenState,
+      rename_count: renameCount,
+      death_year: isAlive || !deathYear.trim() ? null : Number(deathYear),
+      death_cause: isAlive ? null : deathCause.trim() || null,
+      epitaph: isAlive ? null : epitaph.trim() || null
+    };
+    await onSave(life.id, payload);
+  }
+
+  async function revive() {
+    await onRevive(life.id);
+    setIsAlive(true);
+    setDeathYear('');
+    setDeathCause('');
+    setEpitaph('');
+  }
+
+  return (
+    <div className="letter-overlay" role="dialog" aria-modal="true" aria-labelledby="admin-life-editor-title">
+      <button className="letter-scrim" aria-label="关闭人生参数" onClick={onClose} />
+      <section className="future-letter-modal admin-life-editor">
+        <header>
+          <span>{life.id.slice(0, 8).toUpperCase()} · {life.profile.name}</span>
+          <button aria-label="关闭人生参数" onClick={onClose}><X size={18} /></button>
+        </header>
+        <div className="admin-life-editor-title">
+          <HeartPulse size={28} />
+          <div>
+            <h2 id="admin-life-editor-title">人生参数</h2>
+            <p>{life.profile.birth_year} 年出生 · {life.profile.birth_place}</p>
+          </div>
+        </div>
+        <form onSubmit={submit}>
+          <div className="admin-life-editor-grid">
+            <label>当前年份<input type="number" value={currentYear} min={1900} max={2200} onChange={(event) => setCurrentYear(Number(event.target.value))} /></label>
+            <label>年龄<input type="number" value={age} min={0} max={200} onChange={(event) => setAge(Number(event.target.value))} /></label>
+            <label>改名次数<input type="number" value={renameCount} min={0} max={99} onChange={(event) => setRenameCount(Number(event.target.value))} /></label>
+            <label className="admin-toggle admin-life-alive"><input type="checkbox" checked={isAlive} onChange={(event) => setIsAlive(event.target.checked)} /><span>{isAlive ? '存活' : '死亡'}</span></label>
+          </div>
+          {!isAlive && (
+            <div className="admin-life-death-fields">
+              <label>死亡年份<input type="number" value={deathYear} min={1900} max={2200} onChange={(event) => setDeathYear(event.target.value)} /></label>
+              <label>死亡原因<input value={deathCause} maxLength={300} onChange={(event) => setDeathCause(event.target.value)} /></label>
+              <label className="wide">墓志铭<textarea value={epitaph} maxLength={300} onChange={(event) => setEpitaph(event.target.value)} /></label>
+            </div>
+          )}
+          <div className="admin-state-editor">
+            <section>
+              <h3>公开属性</h3>
+              <div className="admin-state-grid">
+                {publicEntries.map(([key, value]) => (
+                  <label key={key}>{attrLabels[key] ?? key}<input type="number" value={value} onChange={(event) => setStat('public', key, Number(event.target.value))} /></label>
+                ))}
+              </div>
+            </section>
+            <section>
+              <h3>隐藏属性</h3>
+              <div className="admin-state-grid">
+                {hiddenEntries.map(([key, value]) => (
+                  <label key={key}>{attrLabels[key] ?? key}<input type="number" value={value} onChange={(event) => setStat('hidden', key, Number(event.target.value))} /></label>
+                ))}
+              </div>
+            </section>
+          </div>
+          <div className="letter-actions">
+            {!life.is_alive && <button type="button" disabled={busy} onClick={revive}>救活</button>}
+            <button type="button" onClick={onClose}>关闭</button>
+            <button className="primary" disabled={busy}>保存参数</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 function StatsSheet({ stats, onClose }: { stats: [string, number][]; onClose: () => void }) {
   return <div className="stats-sheet" role="dialog" aria-modal="true"><button className="sheet-scrim" aria-label="关闭属性详情" onClick={onClose} /><section className="sheet-panel paper"><header><h2>属性详情</h2><button aria-label="关闭属性详情" onClick={onClose}><X size={18} /></button></header><div className="sheet-tabs"><span className="active">公开属性</span><span>隐藏属性</span></div><div className="stats-list sheet-stats">{stats.map(([key, value]) => <Stat key={key} label={attrLabels[key] ?? key} value={value} />)}</div></section></div>;
 }
@@ -982,7 +1118,7 @@ function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null
   return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
-function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onArchiveLife, onDeleteLife }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void }) {
+function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onOpenLife, onArchiveLife, onDeleteLife, onReviveLife }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onOpenLife: (lifeId: string) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void; onReviveLife: (lifeId: string) => void }) {
   const [activeTab, setActiveTab] = useState<'users' | 'lives'>('users');
   const [selectedUserId, setSelectedUserId] = useState('');
   const [includeArchived, setIncludeArchived] = useState(true);
@@ -1129,6 +1265,8 @@ function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpd
                     <span>{archived ? '已归档' : life.is_alive ? '存活' : '已死亡'}</span>
                     <small>{new Date(life.created_at).toLocaleString()}</small>
                     <div className="admin-actions">
+                      <button className="small" disabled={busy} onClick={() => onOpenLife(life.id)}>参数</button>
+                      {!life.is_alive && <button className="small" disabled={busy} onClick={() => onReviveLife(life.id)}>救活</button>}
                       <button className="small" disabled={busy} onClick={() => onArchiveLife(life.id, !archived)}>{archived ? '取消归档' : '归档'}</button>
                       <button className="small danger" disabled={busy} onClick={() => onDeleteLife(life.id)}><Trash2 size={14} /></button>
                     </div>

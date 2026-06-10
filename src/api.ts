@@ -1,4 +1,4 @@
-import type { AdminLifeSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -115,6 +115,21 @@ export function listAdminLives(userId?: string, includeArchived = true) {
   if (!includeArchived) params.set('include_archived', 'false');
   const query = params.toString() ? `?${params.toString()}` : '';
   return request<AdminLifeSummary[]>(`/api/admin/lives${query}`);
+}
+
+export function getAdminLife(lifeId: string) {
+  return request<LifeSnapshot>(`/api/admin/lives/${lifeId}`);
+}
+
+export function updateAdminLife(lifeId: string, payload: AdminLifeUpdate) {
+  return request<LifeSnapshot>(`/api/admin/lives/${lifeId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function reviveAdminLife(lifeId: string) {
+  return request<LifeSnapshot>(`/api/admin/lives/${lifeId}/revive`, { method: 'POST' });
 }
 
 export function archiveAdminLife(lifeId: string) {

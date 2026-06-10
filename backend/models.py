@@ -153,6 +153,18 @@ class AdminLifeSummary(BaseModel):
     created_at: str
 
 
+class AdminLifeUpdate(BaseModel):
+    current_year: int | None = Field(default=None, ge=1900, le=2200)
+    age: int | None = Field(default=None, ge=0, le=200)
+    is_alive: bool | None = None
+    public_state: dict[str, int] | None = None
+    hidden_state: dict[str, int] | None = None
+    rename_count: int | None = Field(default=None, ge=0, le=99)
+    death_year: int | None = Field(default=None, ge=1900, le=2200)
+    death_cause: str | None = Field(default=None, max_length=300)
+    epitaph: str | None = Field(default=None, max_length=300)
+
+
 class NewsItem(BaseModel):
     id: str
     category: NewsCategory

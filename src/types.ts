@@ -54,6 +54,18 @@ export type AdminLifeSummary = {
   created_at: string;
 };
 
+export type AdminLifeUpdate = {
+  current_year?: number;
+  age?: number;
+  is_alive?: boolean;
+  public_state?: PublicState;
+  hidden_state?: HiddenState;
+  rename_count?: number;
+  death_year?: number | null;
+  death_cause?: string | null;
+  epitaph?: string | null;
+};
+
 export type LifeSummary = {
   id: string;
   name: string;

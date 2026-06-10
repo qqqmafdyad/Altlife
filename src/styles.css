@@ -16,7 +16,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
@@ -932,10 +933,12 @@ select {
   display: grid;
   gap: 10px;
   max-width: 1200px;
+  overflow-x: auto;
 }
 
 .admin-users header,
 .admin-user-row {
+  min-width: 760px;
   display: grid;
   grid-template-columns: minmax(180px, 1fr) 60px 70px 70px 70px 100px;
   align-items: center;
@@ -996,6 +999,7 @@ select {
 
 .admin-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -1040,13 +1044,15 @@ button.danger:hover {
 .admin-lives {
   display: grid;
   gap: 10px;
-  max-width: 1200px;
+  max-width: 1280px;
+  overflow-x: auto;
 }
 
 .admin-lives header,
 .admin-life-row {
+  min-width: 1120px;
   display: grid;
-  grid-template-columns: minmax(140px, 1fr) 120px 60px 110px 80px 160px 120px;
+  grid-template-columns: minmax(140px, 1fr) 120px 60px 110px 80px 160px 230px;
   align-items: center;
   gap: 10px;
 }
@@ -1261,6 +1267,109 @@ button.danger:hover {
   border-color: rgba(190, 92, 78, 0.46);
 }
 
+.admin-life-editor {
+  width: min(900px, 100%);
+}
+
+.admin-life-editor-title {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.admin-life-editor-title svg {
+  flex: 0 0 auto;
+  color: #d8bd79;
+}
+
+.admin-life-editor-title p {
+  margin: 3px 0 0;
+  color: #d8cfbc;
+}
+
+.admin-life-editor form,
+.admin-state-editor,
+.admin-state-editor section {
+  display: grid;
+  gap: 16px;
+}
+
+.admin-life-editor label {
+  color: #d8cfbc;
+}
+
+.admin-life-editor input,
+.admin-life-editor textarea {
+  margin-top: 7px;
+  background: rgba(255, 248, 232, 0.08);
+  border-color: rgba(255, 248, 232, 0.28);
+  color: #fff8e8;
+}
+
+.admin-life-editor textarea {
+  width: 100%;
+  min-height: 94px;
+  resize: vertical;
+  border-radius: 4px;
+  padding: 10px;
+}
+
+.admin-life-editor-grid,
+.admin-life-death-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  gap: 12px;
+}
+
+.admin-life-death-fields {
+  grid-template-columns: repeat(2, minmax(160px, 1fr));
+  padding: 14px;
+  border: 1px solid rgba(190, 92, 78, 0.36);
+  border-radius: 7px;
+  background: rgba(190, 92, 78, 0.08);
+}
+
+.admin-life-alive {
+  min-height: 40px;
+  align-self: end;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 248, 232, 0.18);
+  border-radius: 4px;
+  background: rgba(255, 248, 232, 0.06);
+}
+
+.admin-state-editor {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.admin-state-editor section {
+  padding: 14px;
+  border: 1px solid rgba(255, 248, 232, 0.14);
+  border-radius: 7px;
+  background: rgba(255, 248, 232, 0.05);
+}
+
+.admin-state-editor h3 {
+  margin: 0;
+  color: #d8bd79;
+  font-size: 15px;
+}
+
+.admin-state-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(110px, 1fr));
+  gap: 10px;
+}
+
+.admin-state-grid label {
+  font-size: 12px;
+}
+
+.admin-state-grid input {
+  height: 36px;
+}
+
 .delivered-letter-meta {
   display: inline-flex;
   align-items: center;
@@ -1468,6 +1577,16 @@ button.danger:hover {
   }
   .timeline-row {
     grid-template-columns: 70px 1fr;
+  }
+  .admin-life-editor {
+    max-height: calc(100svh - 28px);
+    padding: 16px;
+  }
+  .admin-life-editor-grid,
+  .admin-life-death-fields,
+  .admin-state-editor,
+  .admin-state-grid {
+    grid-template-columns: 1fr;
   }
 }
 

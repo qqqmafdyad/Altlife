@@ -298,6 +298,11 @@ def set_life_archived(life_id: str, archived: bool) -> bool:
     return True
 
 
+def delete_report(life_id: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM reports WHERE life_id = ?", (life_id,))
+
+
 def list_admin_users() -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(

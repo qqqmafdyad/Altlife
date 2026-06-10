@@ -18,6 +18,7 @@ from . import llm, store
 from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, ModelTier, is_quota_model_tier, normalize_model_tier, visible_model_tiers
 from .models import (
     AdminLifeSummary,
+    AdminLifeUpdate,
     AdminUser,
     AdminUserCreate,
     AdminUserUpdate,
@@ -173,6 +174,11 @@ def load_life_for_user(life_id: str, user: dict) -> Life:
 
 def load_turns(life_id: str) -> list[AnnualTurn]:
     return [AnnualTurn.model_validate(item) for item in store.list_turns(life_id)]
+
+
+def life_snapshot(life: Life) -> LifeSnapshot:
+    latest = store.latest_turn(life.id)
+    return LifeSnapshot(life=life, current_turn=AnnualTurn.model_validate(latest) if latest else None)
 
 
 def share_info(share: dict) -> LifeShareInfo:
@@ -521,6 +527,33 @@ def admin_lives(user_id: str | None = None, include_archived: bool = True, _: di
     if user_id and not store.get_user(user_id):
         raise HTTPException(status_code=404, detail="User not found")
     return [AdminLifeSummary.model_validate(item) for item in store.list_admin_life_summaries(user_id, include_archived)]
+
+
+@app.get("/api/admin/lives/{life_id}", response_model=LifeSnapshot)
+def get_admin_life(life_id: str, _: dict = Depends(require_admin)) -> LifeSnapshot:
+    return life_snapshot(load_life_or_404(life_id))
+
+
+@app.patch("/api/admin/lives/{life_id}", response_model=LifeSnapshot)
+def update_admin_life(life_id: str, body: AdminLifeUpdate, _: dict = Depends(require_admin)) -> LifeSnapshot:
+    life = load_life_or_404(life_id)
+    updates = body.model_dump(exclude_unset=True)
+    if "public_state" in updates:
+        updates["public_state"] = {key: int(value) for key, value in updates["public_state"].items()}
+    if "hidden_state" in updates:
+        updates["hidden_state"] = {key: int(value) for key, value in updates["hidden_state"].items()}
+    life = life.model_copy(update=updates)
+    store.save_life(life.model_dump())
+    return life_snapshot(life)
+
+
+@app.post("/api/admin/lives/{life_id}/revive", response_model=LifeSnapshot)
+def revive_admin_life(life_id: str, _: dict = Depends(require_admin)) -> LifeSnapshot:
+    life = load_life_or_404(life_id)
+    life = life.model_copy(update={"is_alive": True, "death_year": None, "death_cause": None, "epitaph": None})
+    store.save_life(life.model_dump())
+    store.delete_report(life_id)
+    return life_snapshot(life)
 
 
 @app.post("/api/admin/lives/{life_id}/archive", response_model=AdminLifeSummary)
