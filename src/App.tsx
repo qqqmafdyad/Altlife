@@ -38,6 +38,7 @@ const tierLabels: Record<ModelTier, string> = {
 };
 
 const quotaTierSet = new Set<ModelTier>(['high', 'ultra']);
+const betaTierSet = new Set<ModelTier>(['diffusion', 'ultra', 'router']);
 
 const defaultProfile: LifeCreate = {
   name: '眠帆',
@@ -640,7 +641,7 @@ function ModelTierSwitcher({ status, busy, onChange }: { status: ModelTierStatus
             <button key={tier} type="button" className={active ? 'model-tier active' : 'model-tier'} disabled={disabled} onClick={() => onChange(tier)}>
               <strong>{tierLabels[tier]}</strong>
               {tier === 'mid' && <span>推荐</span>}
-              {tier === 'ultra' && <span>Beta</span>}
+              {betaTierSet.has(tier) && <span>Beta</span>}
             </button>
           );
         })}
@@ -1332,7 +1333,7 @@ function AdminModelRow({ config, busy, onSave }: { config: AdminModelConfig; bus
 
   return (
     <form className={config.enabled ? 'admin-model-row' : 'admin-model-row disabled'} onSubmit={submit}>
-      <strong>{tierLabels[config.tier]}</strong>
+      <strong className="admin-model-name">{tierLabels[config.tier]}{betaTierSet.has(config.tier) && <span>Beta</span>}</strong>
       <label className="admin-toggle"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => setEnabled(event.target.checked)} /><span>{enabled ? '启用' : '禁用'}</span></label>
       <input value={baseUrl} placeholder="默认 Base URL" onChange={(event) => setBaseUrl(event.target.value)} maxLength={300} />
       <input value={modelName} placeholder="默认模型名" onChange={(event) => setModelName(event.target.value)} maxLength={160} />

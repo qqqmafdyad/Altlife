@@ -8,7 +8,7 @@ from typing import Literal
 ModelTier = Literal["low", "mid", "high", "diffusion", "ultra", "router"]
 BASE_MODEL_TIERS: tuple[ModelTier, ...] = ("low", "mid", "high")
 BETA_MODEL_TIERS: tuple[ModelTier, ...] = ("diffusion", "ultra", "router")
-MODEL_TIERS: tuple[ModelTier, ...] = BASE_MODEL_TIERS + BETA_MODEL_TIERS
+MODEL_TIERS: tuple[ModelTier, ...] = ("diffusion",) + BASE_MODEL_TIERS + ("ultra", "router")
 QUOTA_MODEL_TIERS: tuple[ModelTier, ...] = ("high", "ultra")
 DEFAULT_MODEL_TIER: ModelTier = "mid"
 HIGH_TIER_DAILY_LIMIT = 20
