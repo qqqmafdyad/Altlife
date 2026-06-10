@@ -137,21 +137,21 @@ def death_premonition(life: Life, public: dict[str, int], hidden: dict[str, int]
 def death_pressure(age: int, public: dict[str, int], hidden: dict[str, int]) -> int:
     age_pressure = max(0, age - 45) + max(0, age - 70) * 2
     health_pressure = max(0, 55 - public.get("health", 50))
-    risk_pressure = public.get("risk", 0) // 2
     world_pressure = hidden.get("worldInstability", 0) // 4
     base = hidden.get("deathRisk", 0)
-    return age_pressure + health_pressure + risk_pressure + world_pressure + base
+    return age_pressure + health_pressure + world_pressure + base
 
 
 def should_die(life: Life, selected: Choice, public: dict[str, int], hidden: dict[str, int], had_premonition: bool) -> tuple[bool, str | None]:
-    pressure = death_pressure(life.age, public, hidden) + selected.risk_level // 6
+    dangerous_choice = selected.category == "black_swan" or any(key in selected.estimated_effect for key in ("health", "deathRisk"))
+    pressure = death_pressure(life.age, public, hidden) + (selected.risk_level // 6 if dangerous_choice else 0)
     if public["health"] <= 0:
         return True, "长期健康透支后，身体停止为下一年提供余地。"
     if selected.category == "black_swan" and selected.risk_level > 84 and pressure > 82:
         return True, "一次高风险选择遭遇动荡年代，意外和压力共同压垮了余生。"
     if life.age >= 82 and pressure > 92:
         return True, "自然衰老与旧疾在这一年汇合，人生安静地结束。"
-    if had_premonition and pressure > 86:
+    if dangerous_choice and had_premonition and pressure > 86:
         return True, "此前的预兆没有消散，疾病、风险和疲惫最终形成了死亡原因。"
     return False, None
 
