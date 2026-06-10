@@ -1,12 +1,13 @@
 export type PublicState = Record<string, number>;
 export type HiddenState = Record<string, number>;
-export type ModelTier = 'low' | 'mid' | 'high';
+export type ModelTier = 'low' | 'mid' | 'high' | 'diffusion' | 'ultra' | 'router';
 
 export type UserProfile = {
   id: string;
   username: string;
   created_at: string;
   is_admin: boolean;
+  beta_enabled: boolean;
 };
 
 export type AuthResponse = {
@@ -18,11 +19,13 @@ export type AdminUser = {
   username: string;
   created_at: string;
   is_admin: boolean;
+  beta_enabled: boolean;
   lives_count: number;
 };
 
 export type AdminUserUpdate = {
-  is_admin: boolean;
+  is_admin?: boolean;
+  beta_enabled?: boolean;
 };
 
 export type LifeSummary = {
@@ -45,6 +48,8 @@ export type LifeShareInfo = {
 export type ModelTierStatus = {
   selected_tier: ModelTier;
   effective_tier: ModelTier;
+  available_tiers: ModelTier[];
+  beta_enabled: boolean;
   high_daily_limit: number;
   high_remaining: number;
   high_exhausted: boolean;

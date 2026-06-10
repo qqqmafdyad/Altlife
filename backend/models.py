@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-ModelTier = Literal["low", "mid", "high"]
+ModelTier = Literal["low", "mid", "high", "diffusion", "ultra", "router"]
 
 PublicKey = Literal[
     "health",
@@ -72,6 +72,7 @@ class UserProfile(BaseModel):
     username: str
     created_at: str
     is_admin: bool = False
+    beta_enabled: bool = False
 
 
 class AuthResponse(BaseModel):
@@ -84,11 +85,13 @@ class AdminUser(BaseModel):
     username: str
     created_at: str
     is_admin: bool = False
+    beta_enabled: bool = False
     lives_count: int = 0
 
 
 class AdminUserUpdate(BaseModel):
-    is_admin: bool
+    is_admin: bool | None = None
+    beta_enabled: bool | None = None
 
 
 class ModelTierRequest(BaseModel):
@@ -98,6 +101,8 @@ class ModelTierRequest(BaseModel):
 class ModelTierStatus(BaseModel):
     selected_tier: ModelTier
     effective_tier: ModelTier
+    available_tiers: list[ModelTier]
+    beta_enabled: bool = False
     high_daily_limit: int
     high_remaining: int
     high_exhausted: bool

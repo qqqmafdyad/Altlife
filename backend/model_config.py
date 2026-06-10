@@ -5,8 +5,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-ModelTier = Literal["low", "mid", "high"]
-MODEL_TIERS: tuple[ModelTier, ...] = ("low", "mid", "high")
+ModelTier = Literal["low", "mid", "high", "diffusion", "ultra", "router"]
+BASE_MODEL_TIERS: tuple[ModelTier, ...] = ("low", "mid", "high")
+BETA_MODEL_TIERS: tuple[ModelTier, ...] = ("diffusion", "ultra", "router")
+MODEL_TIERS: tuple[ModelTier, ...] = BASE_MODEL_TIERS + BETA_MODEL_TIERS
+QUOTA_MODEL_TIERS: tuple[ModelTier, ...] = ("high", "ultra")
 DEFAULT_MODEL_TIER: ModelTier = "mid"
 HIGH_TIER_DAILY_LIMIT = 20
 DEFAULT_BASE_URL = "https://rinkoai.com/v1"
@@ -40,10 +43,19 @@ class ModelTierConfig:
         return bool(self.api_key)
 
 
-def normalize_model_tier(value: str | None) -> ModelTier:
-    if value in MODEL_TIERS:
+def normalize_model_tier(value: str | None, beta_enabled: bool = False) -> ModelTier:
+    allowed = MODEL_TIERS if beta_enabled else BASE_MODEL_TIERS
+    if value in allowed:
         return value
     return DEFAULT_MODEL_TIER
+
+
+def is_quota_model_tier(tier: ModelTier) -> bool:
+    return tier in QUOTA_MODEL_TIERS
+
+
+def visible_model_tiers(beta_enabled: bool) -> tuple[ModelTier, ...]:
+    return MODEL_TIERS if beta_enabled else BASE_MODEL_TIERS
 
 
 def get_model_config(tier: ModelTier) -> ModelTierConfig:
@@ -52,7 +64,7 @@ def get_model_config(tier: ModelTier) -> ModelTierConfig:
     base_url = os.getenv(f"ALTLIFE_MODEL_{upper}_BASE_URL") or os.getenv(f"ALTLIFE_MODEL_{upper}_URL")
     model = os.getenv(f"ALTLIFE_MODEL_{upper}_MODEL") or os.getenv(f"ALTLIFE_MODEL_{upper}_NAME")
 
-    if tier in ("mid", "high"):
+    if tier in ("mid", "high", "ultra", "router"):
         api_key = api_key or os.getenv("OPENAI_API_KEY")
         base_url = base_url or os.getenv("OPENAI_BASE_URL")
         model = model or os.getenv("OPENAI_MODEL")

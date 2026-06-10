@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from . import llm, store
-from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, ModelTier, normalize_model_tier
+from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, ModelTier, is_quota_model_tier, normalize_model_tier, visible_model_tiers
 from .models import (
     AdminUser,
     AdminUserUpdate,
@@ -85,7 +85,13 @@ def now_iso() -> str:
 
 
 def user_profile(user: dict) -> UserProfile:
-    return UserProfile(id=user["id"], username=user["username"], created_at=user["created_at"], is_admin=bool(user.get("is_admin")))
+    return UserProfile(
+        id=user["id"],
+        username=user["username"],
+        created_at=user["created_at"],
+        is_admin=bool(user.get("is_admin")),
+        beta_enabled=bool(user.get("beta_enabled")),
+    )
 
 
 def hash_password(password: str) -> str:
@@ -175,15 +181,18 @@ def today_key() -> str:
 
 
 def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> ModelTierStatus:
-    selected = normalize_model_tier(store.get_model_preference(user["id"]))
+    beta_enabled = bool(user.get("beta_enabled"))
+    selected = normalize_model_tier(store.get_model_preference(user["id"]), beta_enabled=beta_enabled)
     used = store.get_high_model_usage(user["id"], today_key())
     remaining = max(0, HIGH_TIER_DAILY_LIMIT - used)
-    if selected == "high" and remaining <= 0:
+    if is_quota_model_tier(selected) and remaining <= 0:
         selected = DEFAULT_MODEL_TIER
         store.set_model_preference(user["id"], selected)
     return ModelTierStatus(
         selected_tier=selected,
         effective_tier=effective_tier or selected,
+        available_tiers=list(visible_model_tiers(beta_enabled)),
+        beta_enabled=beta_enabled,
         high_daily_limit=HIGH_TIER_DAILY_LIMIT,
         high_remaining=remaining,
         high_exhausted=remaining <= 0,
@@ -191,8 +200,8 @@ def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> Mo
 
 
 def consume_model_tier(user: dict) -> ModelTier:
-    selected = normalize_model_tier(store.get_model_preference(user["id"]))
-    if selected != "high":
+    selected = normalize_model_tier(store.get_model_preference(user["id"]), beta_enabled=bool(user.get("beta_enabled")))
+    if not is_quota_model_tier(selected):
         return selected
     used = store.get_high_model_usage(user["id"], today_key())
     if used >= HIGH_TIER_DAILY_LIMIT:
@@ -201,7 +210,7 @@ def consume_model_tier(user: dict) -> ModelTier:
     new_used = store.increment_high_model_usage(user["id"], today_key())
     if new_used >= HIGH_TIER_DAILY_LIMIT:
         store.set_model_preference(user["id"], DEFAULT_MODEL_TIER)
-    return "high"
+    return selected
 
 
 def public_life(life: Life) -> PublicLife:
@@ -463,9 +472,13 @@ def admin_users(_: dict = Depends(require_admin)) -> list[AdminUser]:
 
 @app.patch("/api/admin/users/{user_id}", response_model=AdminUser)
 def update_admin_user(user_id: str, body: AdminUserUpdate, admin: dict = Depends(require_admin)) -> AdminUser:
-    if user_id == admin["id"] and not body.is_admin:
-        raise HTTPException(status_code=400, detail="Cannot remove your own admin access")
-    updated = store.set_user_admin(user_id, body.is_admin)
+    updated = None
+    if body.is_admin is not None:
+        if user_id == admin["id"] and not body.is_admin:
+            raise HTTPException(status_code=400, detail="Cannot remove your own admin access")
+        updated = store.set_user_admin(user_id, body.is_admin)
+    if body.beta_enabled is not None:
+        updated = store.set_user_beta(user_id, body.beta_enabled)
     if not updated:
         raise HTTPException(status_code=404, detail="User not found")
     return AdminUser.model_validate(updated)
@@ -478,8 +491,8 @@ def get_model_tier(user: dict = Depends(require_user)) -> ModelTierStatus:
 
 @app.put("/api/me/model-tier", response_model=ModelTierStatus)
 def set_model_tier(body: ModelTierRequest, user: dict = Depends(require_user)) -> ModelTierStatus:
-    tier = normalize_model_tier(body.tier)
-    if tier == "high" and store.get_high_model_usage(user["id"], today_key()) >= HIGH_TIER_DAILY_LIMIT:
+    tier = normalize_model_tier(body.tier, beta_enabled=bool(user.get("beta_enabled")))
+    if is_quota_model_tier(tier) and store.get_high_model_usage(user["id"], today_key()) >= HIGH_TIER_DAILY_LIMIT:
         tier = DEFAULT_MODEL_TIER
     store.set_model_preference(user["id"], tier)
     return model_tier_status(user)

@@ -31,10 +31,13 @@ const categoryLabels: Record<Choice['category'], string> = {
 const tierLabels: Record<ModelTier, string> = {
   low: '低级',
   mid: '中级',
-  high: '高级'
+  high: '高级',
+  diffusion: '扩散',
+  ultra: '超高级',
+  router: '智能路由'
 };
 
-const tierOptions: ModelTier[] = ['low', 'mid', 'high'];
+const quotaTierSet = new Set<ModelTier>(['high', 'ultra']);
 
 const defaultProfile: LifeCreate = {
   name: '眠帆',
@@ -392,11 +395,12 @@ function App() {
     }
   }
 
-  async function onAdminUserUpdate(userId: string, isAdmin: boolean) {
-    const result = await guarded(() => updateAdminUser(userId, { is_admin: isAdmin }));
+  async function onAdminUserUpdate(userId: string, payload: { is_admin?: boolean; beta_enabled?: boolean }) {
+    const result = await guarded(() => updateAdminUser(userId, payload));
     if (result) {
       setAdminUsers((prev) => prev?.map((item) => item.id === result.id ? result : item) ?? [result]);
-      if (user?.id === result.id) setUser({ ...user, is_admin: result.is_admin });
+      if (user?.id === result.id) setUser({ ...user, is_admin: result.is_admin, beta_enabled: result.beta_enabled });
+      await refreshModelTier();
     }
   }
 
@@ -500,8 +504,10 @@ function NavButton({ number, active, disabled, onClick, children }: { number: st
 
 function ModelTierSwitcher({ status, busy, onChange }: { status: ModelTierStatus | null; busy: boolean; onChange: (tier: ModelTier) => void }) {
   const selected = status?.selected_tier ?? 'mid';
-  const remainingText = status ? `高级今日剩余 ${status.high_remaining}/${status.high_daily_limit}` : '正在读取模型级别';
-  const notice = status?.high_exhausted ? '高级额度已用完，已自动使用中级。' : remainingText;
+  const options = status?.available_tiers ?? ['low', 'mid', 'high'];
+  const remainingText = status ? `高级额度今日剩余 ${status.high_remaining}/${status.high_daily_limit}` : '正在读取模型级别';
+  const betaText = status?.beta_enabled ? 'Beta 已开启' : '标准模式';
+  const notice = status?.high_exhausted ? `高级额度已用完，已自动使用中级。${betaText}` : `${remainingText} · ${betaText}`;
   return (
     <section className="model-switcher" aria-label="模型级别">
       <div className="model-switcher-head">
@@ -509,13 +515,14 @@ function ModelTierSwitcher({ status, busy, onChange }: { status: ModelTierStatus
         <small>{notice}</small>
       </div>
       <div className="model-tier-options">
-        {tierOptions.map((tier) => {
+        {options.map((tier) => {
           const active = selected === tier;
-          const disabled = busy || !status || (tier === 'high' && status.high_exhausted);
+          const disabled = busy || !status || (quotaTierSet.has(tier) && status.high_exhausted);
           return (
             <button key={tier} type="button" className={active ? 'model-tier active' : 'model-tier'} disabled={disabled} onClick={() => onChange(tier)}>
               <strong>{tierLabels[tier]}</strong>
               {tier === 'mid' && <span>推荐</span>}
+              {tier === 'ultra' && <span>Beta</span>}
             </button>
           );
         })}
@@ -831,12 +838,12 @@ function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null
   return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
-function AdminPanel({ users, currentUserId, busy, onLoad, onUpdate }: { users: AdminUser[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onUpdate: (userId: string, isAdmin: boolean) => void }) {
+function AdminPanel({ users, currentUserId, busy, onLoad, onUpdate }: { users: AdminUser[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onUpdate: (userId: string, payload: { is_admin?: boolean; beta_enabled?: boolean }) => void }) {
   if (!users) return <EmptyState icon={<Shield />} text="后台用户列表尚未载入" action="读取后台" onAction={onLoad} />;
   return (
-    <Panel eyebrow="06 后台" title="用户管理" subtitle="管理用户的后台访问权限。">
+    <Panel eyebrow="06 后台" title="用户管理" subtitle="管理用户的后台访问和 Beta 模型权限。">
       <div className="admin-users">
-        <header><span>用户</span><span>人生档案</span><span>管理员</span></header>
+        <header><span>用户</span><span>人生档案</span><span>管理员</span><span>Beta</span></header>
         {users.map((item) => (
           <article key={item.id} className="admin-user-row">
             <div className="admin-user-meta">
@@ -845,8 +852,12 @@ function AdminPanel({ users, currentUserId, busy, onLoad, onUpdate }: { users: A
             </div>
             <span>{item.lives_count}</span>
             <label className="admin-toggle">
-              <input type="checkbox" checked={item.is_admin} disabled={busy || item.id === currentUserId} onChange={(event) => onUpdate(item.id, event.target.checked)} />
+              <input type="checkbox" checked={item.is_admin} disabled={busy || item.id === currentUserId} onChange={(event) => onUpdate(item.id, { is_admin: event.target.checked })} />
               <span>{item.is_admin ? '已开启' : '未开启'}</span>
+            </label>
+            <label className="admin-toggle">
+              <input type="checkbox" checked={item.beta_enabled} disabled={busy} onChange={(event) => onUpdate(item.id, { beta_enabled: event.target.checked })} />
+              <span>{item.beta_enabled ? '已开启' : '未开启'}</span>
             </label>
           </article>
         ))}

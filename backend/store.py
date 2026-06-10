@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   is_admin INTEGER NOT NULL DEFAULT 0,
+  beta_enabled INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -101,6 +102,8 @@ def init_db() -> None:
         user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "is_admin" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        if "beta_enabled" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN beta_enabled INTEGER NOT NULL DEFAULT 0")
         admin_count = conn.execute("SELECT COUNT(*) AS count FROM users WHERE is_admin = 1").fetchone()["count"]
         if admin_count == 0:
             first_user = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
@@ -210,10 +213,10 @@ def list_admin_users() -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT users.id, users.username, users.created_at, users.is_admin, COUNT(lives.id) AS lives_count
+            SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, COUNT(lives.id) AS lives_count
             FROM users
             LEFT JOIN lives ON lives.user_id = users.id
-            GROUP BY users.id, users.username, users.created_at, users.is_admin
+            GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled
             ORDER BY users.created_at DESC
             """
         ).fetchall()
@@ -221,6 +224,7 @@ def list_admin_users() -> list[dict[str, Any]]:
     for row in rows:
         user = dict(row)
         user["is_admin"] = bool(user["is_admin"])
+        user["beta_enabled"] = bool(user["beta_enabled"])
         user["lives_count"] = int(user["lives_count"])
         users.append(user)
     return users
@@ -229,20 +233,38 @@ def list_admin_users() -> list[dict[str, Any]]:
 def set_user_admin(user_id: str, is_admin: bool) -> dict[str, Any] | None:
     with connect() as conn:
         conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (1 if is_admin else 0, user_id))
-        row = conn.execute(
-            """
-            SELECT users.id, users.username, users.created_at, users.is_admin, COUNT(lives.id) AS lives_count
-            FROM users
-            LEFT JOIN lives ON lives.user_id = users.id
-            WHERE users.id = ?
-            GROUP BY users.id, users.username, users.created_at, users.is_admin
-            """,
-            (user_id,),
-        ).fetchone()
+        row = _admin_user_row(conn, user_id)
+    return _coerce_admin_user(row)
+
+
+def set_user_beta(user_id: str, beta_enabled: bool) -> dict[str, Any] | None:
+    with connect() as conn:
+        conn.execute("UPDATE users SET beta_enabled = ? WHERE id = ?", (1 if beta_enabled else 0, user_id))
+        if not beta_enabled:
+            conn.execute("UPDATE model_preferences SET tier = 'mid', updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND tier IN ('diffusion', 'ultra', 'router')", (user_id,))
+        row = _admin_user_row(conn, user_id)
+    return _coerce_admin_user(row)
+
+
+def _admin_user_row(conn: sqlite3.Connection, user_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        """
+        SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, COUNT(lives.id) AS lives_count
+        FROM users
+        LEFT JOIN lives ON lives.user_id = users.id
+        WHERE users.id = ?
+        GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled
+        """,
+        (user_id,),
+    ).fetchone()
+
+
+def _coerce_admin_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if not row:
         return None
     user = dict(row)
     user["is_admin"] = bool(user["is_admin"])
+    user["beta_enabled"] = bool(user["beta_enabled"])
     user["lives_count"] = int(user["lives_count"])
     return user
 
