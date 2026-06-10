@@ -88,6 +88,11 @@ FUTURE_LETTER_SCHEMA_HINT = {
     "sealed_body": "第一人称中文信件正文，写给未来的自己",
 }
 
+DEATH_SUMMARY_SCHEMA_HINT = {
+    "death_cause": "一到两句中文死亡原因，必须基于最终年份、身体状态、风险和已选择事件",
+    "epitaph": "一句短中文墓志铭或人生语录，不超过24个字",
+}
+
 
 def _seed(life: Life, salt: str) -> random.Random:
     key = f"{life.id}:{life.current_year}:{life.age}:{salt}"
@@ -335,6 +340,37 @@ async def generate_future_letter(life: Life, turn: Any, deliver_age: int, model_
     return fallback_future_letter(life, turn, deliver_age, deliver_year)
 
 
+async def generate_death_summary(life: Life, turn: Any, selected: Choice, fallback_cause: str | None, model_tier: ModelTier) -> dict[str, str]:
+    if get_model_config(model_tier).configured:
+        try:
+            payload = {
+                "life": life.model_dump(),
+                "final_turn": turn.model_dump(),
+                "selected_choice": selected.model_dump(),
+                "fallback_cause": fallback_cause,
+                "required_schema": DEATH_SUMMARY_SCHEMA_HINT,
+                "rules": [
+                    "Generate only the textual death summary, not the death decision.",
+                    "death_cause must be plausible from health, risk, age, premonition, personal_event, and selected_choice.",
+                    "Do not claim death from poverty, career failure, loneliness, reputation, education, or money alone.",
+                    "epitaph must be poetic, concise, and specific to this life; avoid generic stat labels.",
+                    "Use Chinese text.",
+                ],
+            }
+            result = await _stream_chat_json(
+                model_tier,
+                [
+                    {"role": "system", "content": _system_prompt()},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ],
+                max_tokens=800,
+            )
+            return _normalize_death_summary(result, life, fallback_cause)
+        except Exception:
+            pass
+    return fallback_death_summary(life, fallback_cause)
+
+
 def fallback_future_letter(life: Life, turn: Any, deliver_age: int, deliver_year: int) -> dict[str, Any]:
     selected = f"，也记得自己选择了“{turn.selected_choice.title}”" if getattr(turn, "selected_choice", None) else ""
     body = (
@@ -364,6 +400,42 @@ def _normalize_future_letter(data: dict[str, Any], deliver_age: int, deliver_yea
         "sealed_body": sealed_body,
         "deliver_age": deliver_age,
         "deliver_year": deliver_year,
+    }
+
+
+def fallback_death_summary(life: Life, fallback_cause: str | None) -> dict[str, str]:
+    strongest = max([key for key in life.public_state if key != "risk"], key=lambda key: life.public_state.get(key, 0))
+    labels = {
+        "health": "曾认真活在身体里",
+        "mental": "在风暴中保留了内心的房间",
+        "wealth": "把匮乏与富足都写进账本",
+        "education": "终身向世界提问",
+        "career": "把时代的机会刻进履历",
+        "social": "在他人心里留下回声",
+        "family": "一生都绕着亲情的光影行走",
+        "reputation": "名字曾被世界轻声提起",
+        "creativity": "把未说出口的世界变成作品",
+        "discipline": "用秩序抵抗无常",
+        "freedom": "不断寻找属于自己的出口",
+        "regret": "带着遗憾，也带着真实",
+    }
+    return {
+        "death_cause": fallback_cause or "身体、风险与时间在这一年同时抵达了终点。",
+        "epitaph": labels.get(strongest, "来过、选择过、也失去过"),
+    }
+
+
+def _normalize_death_summary(data: dict[str, Any], life: Life, fallback_cause: str | None) -> dict[str, str]:
+    fallback = fallback_death_summary(life, fallback_cause)
+    death_cause = str(data.get("death_cause") or fallback["death_cause"]).strip()
+    epitaph = str(data.get("epitaph") or fallback["epitaph"]).strip()
+    if not death_cause:
+        death_cause = fallback["death_cause"]
+    if not epitaph:
+        epitaph = fallback["epitaph"]
+    return {
+        "death_cause": death_cause[:220],
+        "epitaph": epitaph[:48],
     }
 
 

@@ -4,7 +4,7 @@ import uuid
 from typing import Any, Callable
 
 from . import llm
-from .models import AnnualTurn, Choice, CollapsedBranch, Life, LifeCreate, LifeReport, ModelTier, PUBLIC_KEYS
+from .models import AnnualTurn, Choice, CollapsedBranch, Life, LifeCreate, LifeReport, ModelTier
 
 
 def clamp(value: int, low: int = 0, high: int = 100) -> int:
@@ -171,7 +171,7 @@ def collapse_unselected(turn: AnnualTurn, selected: Choice) -> list[CollapsedBra
     return branches
 
 
-def advance_life(life: Life, turn: AnnualTurn, selected: Choice) -> tuple[Life, AnnualTurn]:
+async def advance_life(life: Life, turn: AnnualTurn, selected: Choice, model_tier: ModelTier) -> tuple[Life, AnnualTurn]:
     public = dict(turn.public_state)
     hidden = dict(turn.hidden_state)
     apply_delta(public, hidden, selected.estimated_effect)
@@ -200,31 +200,17 @@ def advance_life(life: Life, turn: AnnualTurn, selected: Choice) -> tuple[Life, 
     if died:
         life.is_alive = False
         life.death_year = turn.year
-        life.death_cause = cause
-        life.epitaph = make_epitaph(life)
+        death_summary = await llm.generate_death_summary(life, completed_turn, selected, cause, model_tier)
+        life.death_cause = death_summary["death_cause"]
+        life.epitaph = death_summary["epitaph"]
     else:
         life.current_year += 1
         life.age += 1
     return life, completed_turn
 
 
-def make_epitaph(life: Life) -> str:
-    strongest = max([key for key in PUBLIC_KEYS if key != "risk"], key=lambda key: life.public_state.get(key, 0))
-    labels = {
-        "health": "曾认真活在身体里",
-        "mental": "在风暴中保留了内心的房间",
-        "wealth": "把匮乏与富足都写进账本",
-        "education": "终身向世界提问",
-        "career": "把时代的机会刻进履历",
-        "social": "在他人心里留下回声",
-        "family": "一生都绕着亲情的光影行走",
-        "reputation": "名字曾被世界轻声提起",
-        "creativity": "把未说出口的世界变成作品",
-        "discipline": "用秩序抵抗无常",
-        "freedom": "不断寻找属于自己的出口",
-        "regret": "带着遗憾，也带着真实",
-    }
-    return labels.get(strongest, "来过、选择过、也失去过")
+def fallback_epitaph(life: Life) -> str:
+    return llm.fallback_death_summary(life, None)["epitaph"]
 
 
 def build_report(life: Life, turns: list[AnnualTurn]) -> LifeReport:
@@ -270,6 +256,6 @@ def build_report(life: Life, turns: list[AnnualTurn]) -> LifeReport:
         most_important_choices=important,
         unchosen_branches=collapsed,
         world_evaluation=f"世界记得一个出生于 {life.profile.birth_place} 的普通人如何在时代新闻与私人选择之间保存自我。",
-        epitaph=life.epitaph or make_epitaph(life),
+        epitaph=life.epitaph or fallback_epitaph(life),
         full_timeline=timeline,
     )

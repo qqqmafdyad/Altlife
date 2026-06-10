@@ -372,12 +372,12 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, o
     selected = next((choice for choice in turn.choices if choice.id == body.choice_id), None)
     if not selected:
         raise HTTPException(status_code=400, detail="Choice not found")
-    life, completed_turn = advance_life(life, turn, selected)
+    model_tier = consume_model_tier(user)
+    life, completed_turn = await advance_life(life, turn, selected, model_tier)
     store.save_turn(completed_turn.model_dump())
-    letter_model_tier = consume_model_tier(user)
-    new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, letter_model_tier)
+    new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
     if life.is_alive:
-        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=letter_model_tier, on_chunk=on_chunk)
+        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=model_tier, on_chunk=on_chunk)
         store.save_turn(next_turn.model_dump())
     else:
         next_turn = completed_turn
@@ -397,12 +397,12 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
     turn = AnnualTurn.model_validate(latest_data)
     custom = Choice.model_validate(body.choice.model_dump() | {"id": "CUSTOM"})
     turn.choices.append(custom)
-    life, completed_turn = advance_life(life, turn, custom)
+    model_tier = consume_model_tier(user)
+    life, completed_turn = await advance_life(life, turn, custom, model_tier)
     store.save_turn(completed_turn.model_dump())
-    letter_model_tier = consume_model_tier(user)
-    new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, letter_model_tier)
+    new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
     if life.is_alive:
-        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=letter_model_tier, on_chunk=on_chunk)
+        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=model_tier, on_chunk=on_chunk)
         store.save_turn(next_turn.model_dump())
     else:
         next_turn = completed_turn
