@@ -41,6 +41,18 @@ export type AdminUserUpdate = {
   is_banned?: boolean;
 };
 
+export type AdminLifeSummary = {
+  id: string;
+  name: string;
+  user_id: string | null;
+  username: string | null;
+  birth_year: number;
+  current_year: number;
+  age: number;
+  is_alive: boolean;
+  created_at: string;
+};
+
 export type LifeSummary = {
   id: string;
   name: string;

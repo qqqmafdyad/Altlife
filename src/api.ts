@@ -1,4 +1,4 @@
-import type { AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
+import type { AdminLifeSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -107,6 +107,11 @@ export function listMyLives() {
 
 export function listAdminUsers() {
   return request<AdminUser[]>('/api/admin/users');
+}
+
+export function listAdminLives(userId?: string) {
+  const query = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
+  return request<AdminLifeSummary[]>(`/api/admin/lives${query}`);
 }
 
 export function createAdminUser(payload: AdminUserCreate) {

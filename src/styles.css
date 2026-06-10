@@ -880,6 +880,26 @@ select {
   border: 1px solid #c8b68f;
 }
 
+.admin-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #d5c8ad;
+}
+
+.admin-tabs button {
+  border: 0;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: #806f55;
+  font-weight: 800;
+}
+
+.admin-tabs button.active {
+  background: #efe4cb;
+  color: #3b3328;
+}
+
 .admin-toolbar {
   display: flex;
   justify-content: flex-end;
@@ -992,6 +1012,63 @@ button.danger {
 
 button.danger:hover {
   background: #f5e0e0;
+}
+
+.admin-life-section {
+  display: grid;
+  gap: 14px;
+}
+
+.admin-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: #554b3b;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.admin-filters select {
+  min-width: 180px;
+  padding: 7px 10px;
+  border: 1px solid #c4b48e;
+  border-radius: 5px;
+  background: #fff;
+}
+
+.admin-lives {
+  display: grid;
+  gap: 10px;
+  max-width: 1200px;
+}
+
+.admin-lives header,
+.admin-life-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) 140px 70px 120px 80px 180px;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-lives header {
+  padding: 0 12px 8px;
+  color: #806f55;
+  font-size: 13px;
+  font-weight: 800;
+  border-bottom: 1px solid #d5c8ad;
+}
+
+.admin-life-row {
+  padding: 12px;
+  border: 1px solid #d4c6a9;
+  border-radius: 7px;
+  background: rgba(250, 245, 234, 0.72);
+}
+
+.admin-life-row span,
+.admin-life-row small {
+  color: #7d6d54;
 }
 
 .letter-overlay {

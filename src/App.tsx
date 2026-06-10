@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
 import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
-import { commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminUser, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, updateAdminUser } from './api';
-import type { AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
+import { commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminUser, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, updateAdminUser } from './api';
+import type { AdminLifeSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -179,6 +179,7 @@ function App() {
   const [shareLinks, setShareLinks] = useState<Record<string, LifeShareInfo | null>>({});
   const [modelTier, setModelTier] = useState<ModelTierStatus | null>(null);
   const [adminUsers, setAdminUsers] = useState<AdminUser[] | null>(null);
+  const [adminLives, setAdminLives] = useState<AdminLifeSummary[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState('');
@@ -401,11 +402,18 @@ function App() {
   }
 
   async function openAdmin() {
-    const result = await guarded(() => listAdminUsers());
+    const result = await guarded(() => Promise.all([listAdminUsers(), listAdminLives()]));
     if (result) {
-      setAdminUsers(result);
+      const [users, lives] = result;
+      setAdminUsers(users);
+      setAdminLives(lives);
       setView('admin');
     }
+  }
+
+  async function loadAdminLives(userId?: string) {
+    const result = await guarded(() => listAdminLives(userId));
+    if (result) setAdminLives(result);
   }
 
   async function onAdminUserCreate(payload: AdminUserCreate) {
@@ -425,7 +433,10 @@ function App() {
   async function onAdminUserDelete(userId: string) {
     if (!window.confirm('确认删除这个用户及其所有人生档案？')) return;
     const result = await guarded(() => deleteAdminUser(userId));
-    if (result) setAdminUsers((prev) => prev?.filter((item) => item.id !== userId) ?? null);
+    if (result) {
+      setAdminUsers((prev) => prev?.filter((item) => item.id !== userId) ?? null);
+      setAdminLives((prev) => prev?.filter((item) => item.user_id !== userId) ?? null);
+    }
   }
 
   async function openReport() {
@@ -517,7 +528,7 @@ function App() {
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
-        {user && view === 'admin' && <AdminPanel users={adminUsers} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} />}
+        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} />}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
@@ -938,7 +949,9 @@ function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null
   return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
-function AdminPanel({ users, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete }: { users: AdminUser[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void }) {
+function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string) => void }) {
+  const [activeTab, setActiveTab] = useState<'users' | 'lives'>('users');
+  const [selectedUserId, setSelectedUserId] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -949,6 +962,7 @@ function AdminPanel({ users, currentUserId, busy, onLoad, onCreate, onUpdate, on
   const [editPassword, setEditPassword] = useState('');
 
   if (!users) return <EmptyState icon={<Shield />} text="后台用户列表尚未载入" action="读取后台" onAction={onLoad} />;
+  const loadedUsers = users;
 
   function handleCreate(event: FormEvent) {
     event.preventDefault();
@@ -963,77 +977,121 @@ function AdminPanel({ users, currentUserId, busy, onLoad, onCreate, onUpdate, on
 
   function saveEdit(userId: string) {
     const payload: AdminUserUpdate = {};
-    const original = users!.find((item) => item.id === userId);
+    const original = loadedUsers.find((item) => item.id === userId);
     if (editUsername.trim() && editUsername.trim() !== original?.username) payload.username = editUsername.trim();
     if (editPassword.trim()) payload.password = editPassword;
     if (Object.keys(payload).length > 0) onUpdate(userId, payload);
     setEditingId(null);
   }
 
+  function changeLifeFilter(userId: string) {
+    setSelectedUserId(userId);
+    onLoadLives(userId || undefined);
+  }
+
   return (
-    <Panel eyebrow="06 后台" title="用户管理" subtitle="封禁、删除、增加、修改用户。">
-      <div className="admin-toolbar">
-        <button className="primary" onClick={() => setShowCreate(!showCreate)}>{showCreate ? '取消' : '创建用户'}</button>
+    <Panel eyebrow="06 后台" title="后台工作台" subtitle="管理用户，并查看所有人生档案。">
+      <div className="admin-tabs">
+        <button className={activeTab === 'users' ? 'active' : ''} onClick={() => setActiveTab('users')}>用户</button>
+        <button className={activeTab === 'lives' ? 'active' : ''} onClick={() => setActiveTab('lives')}>人生档案</button>
       </div>
-      {showCreate && (
-        <form className="admin-create-form" onSubmit={handleCreate}>
-          <input type="text" placeholder="用户名（3-32位）" value={newUsername} onChange={(event) => setNewUsername(event.target.value)} required minLength={3} maxLength={32} pattern="^[A-Za-z0-9_\-]+$" />
-          <input type="password" placeholder="密码（至少8位）" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required minLength={8} maxLength={128} />
-          <label className="admin-toggle"><input type="checkbox" checked={newIsAdmin} onChange={(event) => setNewIsAdmin(event.target.checked)} /><span>管理员</span></label>
-          <label className="admin-toggle"><input type="checkbox" checked={newBeta} onChange={(event) => setNewBeta(event.target.checked)} /><span>Beta</span></label>
-          <button type="submit" className="primary" disabled={busy}>确认创建</button>
-        </form>
+
+      {activeTab === 'users' && (
+        <>
+          <div className="admin-toolbar">
+            <button className="primary" onClick={() => setShowCreate(!showCreate)}>{showCreate ? '取消' : '创建用户'}</button>
+          </div>
+          {showCreate && (
+            <form className="admin-create-form" onSubmit={handleCreate}>
+              <input type="text" placeholder="用户名（3-32位）" value={newUsername} onChange={(event) => setNewUsername(event.target.value)} required minLength={3} maxLength={32} pattern="^[A-Za-z0-9_\-]+$" />
+              <input type="password" placeholder="密码（至少8位）" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required minLength={8} maxLength={128} />
+              <label className="admin-toggle"><input type="checkbox" checked={newIsAdmin} onChange={(event) => setNewIsAdmin(event.target.checked)} /><span>管理员</span></label>
+              <label className="admin-toggle"><input type="checkbox" checked={newBeta} onChange={(event) => setNewBeta(event.target.checked)} /><span>Beta</span></label>
+              <button type="submit" className="primary" disabled={busy}>确认创建</button>
+            </form>
+          )}
+          <div className="admin-users">
+            <header><span>用户</span><span>档案</span><span>管理员</span><span>Beta</span><span>封禁</span><span>操作</span></header>
+            {loadedUsers.map((item) => {
+              const isSelf = item.id === currentUserId;
+              const editing = editingId === item.id;
+              return (
+                <article key={item.id} className={`admin-user-row${item.is_banned ? ' banned' : ''}`}>
+                  <div className="admin-user-meta">
+                    {editing ? (
+                      <>
+                        <input type="text" className="admin-edit-input" value={editUsername} onChange={(event) => setEditUsername(event.target.value)} minLength={3} maxLength={32} />
+                        <input type="password" className="admin-edit-input" placeholder="新密码（留空不改）" value={editPassword} onChange={(event) => setEditPassword(event.target.value)} />
+                      </>
+                    ) : (
+                      <>
+                        <strong>{item.username}{isSelf ? '（你）' : ''}</strong>
+                        <small>{new Date(item.created_at).toLocaleString()}</small>
+                      </>
+                    )}
+                  </div>
+                  <span>{item.lives_count}</span>
+                  <label className="admin-toggle">
+                    <input type="checkbox" checked={item.is_admin} disabled={busy || isSelf} onChange={(event) => onUpdate(item.id, { is_admin: event.target.checked })} />
+                    <span>{item.is_admin ? '是' : '否'}</span>
+                  </label>
+                  <label className="admin-toggle">
+                    <input type="checkbox" checked={item.beta_enabled} disabled={busy} onChange={(event) => onUpdate(item.id, { beta_enabled: event.target.checked })} />
+                    <span>{item.beta_enabled ? '是' : '否'}</span>
+                  </label>
+                  <label className="admin-toggle">
+                    <input type="checkbox" checked={item.is_banned} disabled={busy || isSelf} onChange={(event) => onUpdate(item.id, { is_banned: event.target.checked })} />
+                    <span>{item.is_banned ? '已封' : '正常'}</span>
+                  </label>
+                  <div className="admin-actions">
+                    {editing ? (
+                      <>
+                        <button className="primary small" disabled={busy} onClick={() => saveEdit(item.id)}>保存</button>
+                        <button className="small" onClick={() => setEditingId(null)}>取消</button>
+                      </>
+                    ) : (
+                      <>
+                        <button className="small" disabled={busy} onClick={() => startEdit(item)}><PenLine size={14} /></button>
+                        {!isSelf && <button className="small danger" disabled={busy} onClick={() => onDelete(item.id)}><Trash2 size={14} /></button>}
+                      </>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </>
       )}
-      <div className="admin-users">
-        <header><span>用户</span><span>档案</span><span>管理员</span><span>Beta</span><span>封禁</span><span>操作</span></header>
-        {users.map((item) => {
-          const isSelf = item.id === currentUserId;
-          const editing = editingId === item.id;
-          return (
-            <article key={item.id} className={`admin-user-row${item.is_banned ? ' banned' : ''}`}>
-              <div className="admin-user-meta">
-                {editing ? (
-                  <>
-                    <input type="text" className="admin-edit-input" value={editUsername} onChange={(event) => setEditUsername(event.target.value)} minLength={3} maxLength={32} />
-                    <input type="password" className="admin-edit-input" placeholder="新密码（留空不改）" value={editPassword} onChange={(event) => setEditPassword(event.target.value)} />
-                  </>
-                ) : (
-                  <>
-                    <strong>{item.username}{isSelf ? '（你）' : ''}{item.is_banned ? ' 🚫' : ''}</strong>
-                    <small>{new Date(item.created_at).toLocaleString()}</small>
-                  </>
-                )}
-              </div>
-              <span>{item.lives_count}</span>
-              <label className="admin-toggle">
-                <input type="checkbox" checked={item.is_admin} disabled={busy || isSelf} onChange={(event) => onUpdate(item.id, { is_admin: event.target.checked })} />
-                <span>{item.is_admin ? '是' : '否'}</span>
-              </label>
-              <label className="admin-toggle">
-                <input type="checkbox" checked={item.beta_enabled} disabled={busy} onChange={(event) => onUpdate(item.id, { beta_enabled: event.target.checked })} />
-                <span>{item.beta_enabled ? '是' : '否'}</span>
-              </label>
-              <label className="admin-toggle">
-                <input type="checkbox" checked={item.is_banned} disabled={busy || isSelf} onChange={(event) => onUpdate(item.id, { is_banned: event.target.checked })} />
-                <span>{item.is_banned ? '已封' : '正常'}</span>
-              </label>
-              <div className="admin-actions">
-                {editing ? (
-                  <>
-                    <button className="primary small" disabled={busy} onClick={() => saveEdit(item.id)}>保存</button>
-                    <button className="small" onClick={() => setEditingId(null)}>取消</button>
-                  </>
-                ) : (
-                  <>
-                    <button className="small" disabled={busy} onClick={() => startEdit(item)}><PenLine size={14} /></button>
-                    {!isSelf && <button className="small danger" disabled={busy} onClick={() => onDelete(item.id)}><Trash2 size={14} /></button>}
-                  </>
-                )}
-              </div>
-            </article>
-          );
-        })}
-      </div>
+
+      {activeTab === 'lives' && (
+        <div className="admin-life-section">
+          <div className="admin-filters">
+            <label>按用户筛选</label>
+            <select value={selectedUserId} onChange={(event) => changeLifeFilter(event.target.value)} disabled={busy}>
+              <option value="">全部用户</option>
+              {users.map((item) => <option key={item.id} value={item.id}>{item.username}</option>)}
+            </select>
+            <button onClick={() => onLoadLives(selectedUserId || undefined)} disabled={busy}>刷新</button>
+          </div>
+          {!lives ? (
+            <EmptyState icon={<Archive />} text="人生档案列表尚未载入" action="读取档案" onAction={() => onLoadLives(selectedUserId || undefined)} />
+          ) : (
+            <div className="admin-lives">
+              <header><span>人生</span><span>用户</span><span>出生</span><span>当前</span><span>状态</span><span>创建时间</span></header>
+              {lives.map((life) => (
+                <article key={life.id} className="admin-life-row">
+                  <strong>{life.name}</strong>
+                  <span>{life.username ?? '未归属'}</span>
+                  <span>{life.birth_year}</span>
+                  <span>{life.current_year} / {life.age} 岁</span>
+                  <span>{life.is_alive ? '存活' : '已死亡'}</span>
+                  <small>{new Date(life.created_at).toLocaleString()}</small>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </Panel>
   );
 }

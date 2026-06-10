@@ -17,6 +17,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from . import llm, store
 from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, ModelTier, is_quota_model_tier, normalize_model_tier, visible_model_tiers
 from .models import (
+    AdminLifeSummary,
     AdminUser,
     AdminUserCreate,
     AdminUserUpdate,
@@ -513,6 +514,13 @@ def my_lives(user: dict = Depends(require_user)) -> list[LifeSummary]:
 @app.get("/api/admin/users", response_model=list[AdminUser])
 def admin_users(_: dict = Depends(require_admin)) -> list[AdminUser]:
     return [AdminUser.model_validate(item) for item in store.list_admin_users()]
+
+
+@app.get("/api/admin/lives", response_model=list[AdminLifeSummary])
+def admin_lives(user_id: str | None = None, _: dict = Depends(require_admin)) -> list[AdminLifeSummary]:
+    if user_id and not store.get_user(user_id):
+        raise HTTPException(status_code=404, detail="User not found")
+    return [AdminLifeSummary.model_validate(item) for item in store.list_admin_life_summaries(user_id)]
 
 
 @app.post("/api/admin/users", response_model=AdminUser)

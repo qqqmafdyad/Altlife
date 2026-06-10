@@ -140,6 +140,18 @@ class LifeSummary(BaseModel):
     created_at: str
 
 
+class AdminLifeSummary(BaseModel):
+    id: str
+    name: str
+    user_id: str | None = None
+    username: str | None = None
+    birth_year: int
+    current_year: int
+    age: int
+    is_alive: bool
+    created_at: str
+
+
 class NewsItem(BaseModel):
     id: str
     category: NewsCategory

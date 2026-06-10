@@ -212,6 +212,39 @@ def list_life_summaries(user_id: str) -> list[dict[str, Any]]:
     return summaries
 
 
+def list_admin_life_summaries(user_id: str | None = None) -> list[dict[str, Any]]:
+    query = """
+        SELECT lives.id, lives.user_id, lives.data, lives.created_at, users.username
+        FROM lives
+        LEFT JOIN users ON users.id = lives.user_id
+    """
+    values: tuple[Any, ...] = ()
+    if user_id:
+        query += " WHERE lives.user_id = ?"
+        values = (user_id,)
+    query += " ORDER BY lives.created_at DESC"
+    with connect() as conn:
+        rows = conn.execute(query, values).fetchall()
+    summaries = []
+    for row in rows:
+        life = json.loads(row["data"])
+        profile = life["profile"]
+        summaries.append(
+            {
+                "id": row["id"],
+                "name": profile["name"],
+                "user_id": row["user_id"],
+                "username": row["username"],
+                "birth_year": profile["birth_year"],
+                "current_year": life["current_year"],
+                "age": life["age"],
+                "is_alive": life["is_alive"],
+                "created_at": row["created_at"],
+            }
+        )
+    return summaries
+
+
 def list_admin_users() -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
