@@ -344,7 +344,7 @@ async def approve_rename(life: Life, new_name: str, opportunity: RenameOpportuni
                     "Use Chinese text.",
                 ],
             }
-            result = await _stream_chat_json(
+            result = await _chat_json_with_retries(
                 model_tier,
                 [
                     {"role": "system", "content": _system_prompt()},
@@ -382,7 +382,7 @@ async def generate_year(life: Life, history: list[dict[str, Any]], model_tier: M
                 "Use Chinese narrative text.",
             ],
         }
-        result = await _stream_chat_json(
+        result = await _chat_json_with_retries(
             model_tier,
             [
                 {"role": "system", "content": _system_prompt()},
@@ -413,7 +413,7 @@ async def generate_future_letter(life: Life, turn: Any, deliver_age: int, model_
                     "teaser must be safe to show before delivery and must not spoil sealed_body.",
                 ],
             }
-            result = await _stream_chat_json(
+            result = await _chat_json_with_retries(
                 model_tier,
                 [
                     {"role": "system", "content": _system_prompt()},
@@ -444,7 +444,7 @@ async def generate_death_summary(life: Life, turn: Any, selected: Choice, fallba
                     "Use Chinese text.",
                 ],
             }
-            result = await _stream_chat_json(
+            result = await _chat_json_with_retries(
                 model_tier,
                 [
                     {"role": "system", "content": _system_prompt()},
