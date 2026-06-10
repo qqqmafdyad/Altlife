@@ -661,7 +661,6 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
         <article className="local-change"><h3>{turn.local_change.title}</h3><p>{turn.local_change.description}</p></article>
         {turn.premonition && <div className="premonition"><HeartPulse size={18} />{turn.premonition}</div>}
         <p className="personal-event">{turn.personal_event}</p>
-        {turn.year_journal && <JournalEntry text={turn.year_journal} />}
         <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="year" />
         <h2>你的选择</h2>
         <div className="choices-grid">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled={busy} onChoose={() => onChoice(choice)} />)}</div>
@@ -695,7 +694,6 @@ function SharedAnnualView({ turn, onTimeline }: { turn: PublicAnnualTurn; onTime
         <article className="local-change"><h3>{turn.local_change.title}</h3><p>{turn.local_change.description}</p></article>
         {turn.premonition && <div className="premonition"><HeartPulse size={18} />{turn.premonition}</div>}
         <p className="personal-event">{turn.personal_event}</p>
-        {turn.year_journal && <JournalEntry text={turn.year_journal} />}
         {turn.selected_choice && <article className="selected-choice"><span>已选择</span><strong>{turn.selected_choice.title}</strong><p>{turn.selected_choice.description}</p><EffectList effect={turn.applied_effect} /></article>}
         <h2>当年可选路径</h2>
         <div className="choices-grid shared-choices">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled onChoose={() => undefined} />)}</div>
@@ -755,16 +753,36 @@ function JournalEntry({ text, growing = false }: { text: string; growing?: boole
 }
 
 function TimelineRow({ turn }: { turn: AnnualTurn | PublicAnnualTurn }) {
+  const [journalOpen, setJournalOpen] = useState(false);
   return (
     <article className={turn.selected_choice ? 'timeline-row done' : 'timeline-row'}>
       <time>{turn.year}<small>{turn.age}岁</small></time>
       <div>
         <p>{turn.personal_event}</p>
-        {turn.year_journal && <blockquote>{turn.year_journal}</blockquote>}
+        {turn.year_journal && <button type="button" className="timeline-journal-button" onClick={() => setJournalOpen(true)}><BookOpen size={14} />年记</button>}
         {turn.selected_choice && <strong>选择：{turn.selected_choice.title}</strong>}
         {turn.collapsed_branches.length > 0 && <span>{turn.collapsed_branches.length} 条坍缩分支</span>}
       </div>
+      {journalOpen && turn.year_journal && <JournalModal year={turn.year} age={turn.age} text={turn.year_journal} onClose={() => setJournalOpen(false)} />}
     </article>
+  );
+}
+
+function JournalModal({ year, age, text, onClose }: { year: number; age: number; text: string; onClose: () => void }) {
+  return (
+    <div className="letter-overlay" role="dialog" aria-modal="true" aria-labelledby="journal-modal-title">
+      <button className="letter-scrim" aria-label="关闭年记" onClick={onClose} />
+      <section className="future-letter-modal journal-modal">
+        <header>
+          <span>{year} 年 · {age} 岁</span>
+          <button aria-label="关闭年记" onClick={onClose}><X size={18} /></button>
+        </header>
+        <article className="journal-entry">
+          <span id="journal-modal-title">年记</span>
+          <p>{text}</p>
+        </article>
+      </section>
+    </div>
   );
 }
 

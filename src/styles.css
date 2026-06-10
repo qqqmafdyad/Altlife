@@ -819,14 +819,33 @@ select {
   color: #8a785c;
 }
 
-.timeline-row blockquote {
-  margin: 8px 0;
-  padding: 10px 12px;
-  border-left: 3px solid #9a7b48;
-  background: rgba(248, 239, 222, 0.72);
-  color: #5e523f;
-  font-family: Georgia, "Times New Roman", serif;
-  line-height: 1.55;
+.timeline-journal-button {
+  width: fit-content;
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 2px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid #b79f70;
+  background: #f8efde;
+  color: #5d4a2b;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.timeline-journal-button:hover {
+  background: #efdfc0;
+}
+
+.journal-modal {
+  max-width: 560px;
+}
+
+.journal-modal .journal-entry {
+  margin-top: 0;
+  border: 1px solid #c8b68f;
 }
 
 .admin-users {
