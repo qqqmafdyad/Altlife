@@ -240,6 +240,14 @@ def _openai_client(tier: ModelTier):
     )
 
 
+def _parse_json_object(text: str) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 async def _stream_chat_json(
     tier: ModelTier,
     messages: list[dict[str, str]],
@@ -263,20 +271,26 @@ async def _stream_chat_json(
             **request_options,
         )
         chunks: list[str] = []
-        latest_content = ""
+        latest_json: dict[str, Any] | None = None
         async for event in stream:
             delta = event.choices[0].delta.content
             if not delta:
                 continue
             if diffusing:
-                latest_content = delta
                 if on_diffusion:
                     on_diffusion(delta)
+                parsed = _parse_json_object(delta)
+                if parsed is not None:
+                    latest_json = parsed
             else:
                 chunks.append(delta)
                 if on_chunk:
                     on_chunk(delta)
-    return json.loads(latest_content if diffusing else "".join(chunks))
+    if diffusing:
+        if latest_json is None:
+            raise ValueError("Diffusion stream ended without a valid JSON object")
+        return latest_json
+    return json.loads("".join(chunks))
 
 
 def retry_tiers(model_tier: ModelTier) -> list[ModelTier]:
