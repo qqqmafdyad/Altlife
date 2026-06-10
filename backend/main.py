@@ -517,10 +517,37 @@ def admin_users(_: dict = Depends(require_admin)) -> list[AdminUser]:
 
 
 @app.get("/api/admin/lives", response_model=list[AdminLifeSummary])
-def admin_lives(user_id: str | None = None, _: dict = Depends(require_admin)) -> list[AdminLifeSummary]:
+def admin_lives(user_id: str | None = None, include_archived: bool = True, _: dict = Depends(require_admin)) -> list[AdminLifeSummary]:
     if user_id and not store.get_user(user_id):
         raise HTTPException(status_code=404, detail="User not found")
-    return [AdminLifeSummary.model_validate(item) for item in store.list_admin_life_summaries(user_id)]
+    return [AdminLifeSummary.model_validate(item) for item in store.list_admin_life_summaries(user_id, include_archived)]
+
+
+@app.post("/api/admin/lives/{life_id}/archive", response_model=AdminLifeSummary)
+def archive_admin_life(life_id: str, _: dict = Depends(require_admin)) -> AdminLifeSummary:
+    if not store.set_life_archived(life_id, True):
+        raise HTTPException(status_code=404, detail="Life not found")
+    summary = store.admin_life_summary(life_id)
+    if not summary:
+        raise HTTPException(status_code=404, detail="Life not found")
+    return AdminLifeSummary.model_validate(summary)
+
+
+@app.post("/api/admin/lives/{life_id}/unarchive", response_model=AdminLifeSummary)
+def unarchive_admin_life(life_id: str, _: dict = Depends(require_admin)) -> AdminLifeSummary:
+    if not store.set_life_archived(life_id, False):
+        raise HTTPException(status_code=404, detail="Life not found")
+    summary = store.admin_life_summary(life_id)
+    if not summary:
+        raise HTTPException(status_code=404, detail="Life not found")
+    return AdminLifeSummary.model_validate(summary)
+
+
+@app.delete("/api/admin/lives/{life_id}")
+def delete_admin_life(life_id: str, _: dict = Depends(require_admin)) -> dict[str, bool]:
+    if not store.delete_life(life_id):
+        raise HTTPException(status_code=404, detail="Life not found")
+    return {"ok": True}
 
 
 @app.post("/api/admin/users", response_model=AdminUser)

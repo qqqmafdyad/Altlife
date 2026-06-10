@@ -109,9 +109,24 @@ export function listAdminUsers() {
   return request<AdminUser[]>('/api/admin/users');
 }
 
-export function listAdminLives(userId?: string) {
-  const query = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
+export function listAdminLives(userId?: string, includeArchived = true) {
+  const params = new URLSearchParams();
+  if (userId) params.set('user_id', userId);
+  if (!includeArchived) params.set('include_archived', 'false');
+  const query = params.toString() ? `?${params.toString()}` : '';
   return request<AdminLifeSummary[]>(`/api/admin/lives${query}`);
+}
+
+export function archiveAdminLife(lifeId: string) {
+  return request<AdminLifeSummary>(`/api/admin/lives/${lifeId}/archive`, { method: 'POST' });
+}
+
+export function unarchiveAdminLife(lifeId: string) {
+  return request<AdminLifeSummary>(`/api/admin/lives/${lifeId}/unarchive`, { method: 'POST' });
+}
+
+export function deleteAdminLife(lifeId: string) {
+  return request<{ ok: boolean }>(`/api/admin/lives/${lifeId}`, { method: 'DELETE' });
 }
 
 export function createAdminUser(payload: AdminUserCreate) {

@@ -50,6 +50,7 @@ export type AdminLifeSummary = {
   current_year: number;
   age: number;
   is_alive: boolean;
+  archived_at: string | null;
   created_at: string;
 };
 

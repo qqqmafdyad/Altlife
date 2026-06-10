@@ -149,6 +149,7 @@ class AdminLifeSummary(BaseModel):
     current_year: int
     age: int
     is_alive: bool
+    archived_at: str | None = None
     created_at: str
 
 

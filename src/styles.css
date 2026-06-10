@@ -1046,7 +1046,7 @@ button.danger:hover {
 .admin-lives header,
 .admin-life-row {
   display: grid;
-  grid-template-columns: minmax(160px, 1fr) 140px 70px 120px 80px 180px;
+  grid-template-columns: minmax(140px, 1fr) 120px 60px 110px 80px 160px 120px;
   align-items: center;
   gap: 10px;
 }
@@ -1064,6 +1064,11 @@ button.danger:hover {
   border: 1px solid #d4c6a9;
   border-radius: 7px;
   background: rgba(250, 245, 234, 0.72);
+}
+
+.admin-life-row.archived {
+  border-color: #b9b1a0;
+  background: rgba(239, 233, 221, 0.72);
 }
 
 .admin-life-row span,

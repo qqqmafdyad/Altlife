@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS lives (
   id TEXT PRIMARY KEY,
   user_id TEXT,
   data TEXT NOT NULL,
+  archived_at TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(user_id) REFERENCES users(id)
 );
@@ -100,6 +101,8 @@ def init_db() -> None:
         live_columns = {row["name"] for row in conn.execute("PRAGMA table_info(lives)").fetchall()}
         if "user_id" not in live_columns:
             conn.execute("ALTER TABLE lives ADD COLUMN user_id TEXT")
+        if "archived_at" not in live_columns:
+            conn.execute("ALTER TABLE lives ADD COLUMN archived_at TEXT")
         user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "is_admin" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
@@ -167,12 +170,15 @@ def delete_expired_sessions(now: str) -> None:
 
 def save_life(life: dict[str, Any], user_id: str | None = None) -> None:
     with connect() as conn:
+        archived_at = None
         if user_id is None:
-            row = conn.execute("SELECT user_id FROM lives WHERE id = ?", (life["id"],)).fetchone()
-            user_id = row["user_id"] if row else None
+            row = conn.execute("SELECT user_id, archived_at FROM lives WHERE id = ?", (life["id"],)).fetchone()
+            if row:
+                user_id = row["user_id"]
+                archived_at = row["archived_at"]
         conn.execute(
-            "INSERT OR REPLACE INTO lives (id, user_id, data) VALUES (?, ?, ?)",
-            (life["id"], user_id, json.dumps(life, ensure_ascii=False)),
+            "INSERT OR REPLACE INTO lives (id, user_id, data, archived_at) VALUES (?, ?, ?, ?)",
+            (life["id"], user_id, json.dumps(life, ensure_ascii=False), archived_at),
         )
 
 
@@ -191,7 +197,7 @@ def get_life_owner(life_id: str) -> str | None:
 def list_life_summaries(user_id: str) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, data, created_at FROM lives WHERE user_id = ? ORDER BY created_at DESC",
+            "SELECT id, data, created_at FROM lives WHERE user_id = ? AND archived_at IS NULL ORDER BY created_at DESC",
             (user_id,),
         ).fetchall()
     summaries = []
@@ -212,19 +218,24 @@ def list_life_summaries(user_id: str) -> list[dict[str, Any]]:
     return summaries
 
 
-def list_admin_life_summaries(user_id: str | None = None) -> list[dict[str, Any]]:
+def list_admin_life_summaries(user_id: str | None = None, include_archived: bool = True) -> list[dict[str, Any]]:
     query = """
-        SELECT lives.id, lives.user_id, lives.data, lives.created_at, users.username
+        SELECT lives.id, lives.user_id, lives.data, lives.archived_at, lives.created_at, users.username
         FROM lives
         LEFT JOIN users ON users.id = lives.user_id
     """
-    values: tuple[Any, ...] = ()
+    filters = []
+    values: list[Any] = []
     if user_id:
-        query += " WHERE lives.user_id = ?"
-        values = (user_id,)
+        filters.append("lives.user_id = ?")
+        values.append(user_id)
+    if not include_archived:
+        filters.append("lives.archived_at IS NULL")
+    if filters:
+        query += f" WHERE {' AND '.join(filters)}"
     query += " ORDER BY lives.created_at DESC"
     with connect() as conn:
-        rows = conn.execute(query, values).fetchall()
+        rows = conn.execute(query, tuple(values)).fetchall()
     summaries = []
     for row in rows:
         life = json.loads(row["data"])
@@ -239,10 +250,52 @@ def list_admin_life_summaries(user_id: str | None = None) -> list[dict[str, Any]
                 "current_year": life["current_year"],
                 "age": life["age"],
                 "is_alive": life["is_alive"],
+                "archived_at": row["archived_at"],
                 "created_at": row["created_at"],
             }
         )
     return summaries
+
+
+def admin_life_summary(life_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT lives.id, lives.user_id, lives.data, lives.archived_at, lives.created_at, users.username
+            FROM lives
+            LEFT JOIN users ON users.id = lives.user_id
+            WHERE lives.id = ?
+            """,
+            (life_id,),
+        ).fetchone()
+    if not row:
+        return None
+    life = json.loads(row["data"])
+    profile = life["profile"]
+    return {
+        "id": row["id"],
+        "name": profile["name"],
+        "user_id": row["user_id"],
+        "username": row["username"],
+        "birth_year": profile["birth_year"],
+        "current_year": life["current_year"],
+        "age": life["age"],
+        "is_alive": life["is_alive"],
+        "archived_at": row["archived_at"],
+        "created_at": row["created_at"],
+    }
+
+
+def set_life_archived(life_id: str, archived: bool) -> bool:
+    with connect() as conn:
+        row = conn.execute("SELECT id FROM lives WHERE id = ?", (life_id,)).fetchone()
+        if not row:
+            return False
+        if archived:
+            conn.execute("UPDATE lives SET archived_at = CURRENT_TIMESTAMP WHERE id = ?", (life_id,))
+        else:
+            conn.execute("UPDATE lives SET archived_at = NULL WHERE id = ?", (life_id,))
+    return True
 
 
 def list_admin_users() -> list[dict[str, Any]]:

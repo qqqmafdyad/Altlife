@@ -1,6 +1,6 @@
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
 import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
-import { commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminUser, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, updateAdminUser } from './api';
+import { archiveAdminLife, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminUser } from './api';
 import type { AdminLifeSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
@@ -411,9 +411,42 @@ function App() {
     }
   }
 
-  async function loadAdminLives(userId?: string) {
-    const result = await guarded(() => listAdminLives(userId));
+  async function loadAdminLives(userId?: string, includeArchived = true) {
+    const result = await guarded(() => listAdminLives(userId, includeArchived));
     if (result) setAdminLives(result);
+  }
+
+  async function onAdminLifeArchive(lifeId: string, archived: boolean) {
+    const result = await guarded(() => archived ? archiveAdminLife(lifeId) : unarchiveAdminLife(lifeId));
+    if (result) {
+      setAdminLives((prev) => prev?.map((item) => item.id === result.id ? result : item) ?? [result]);
+      if (result.user_id === user?.id) {
+        const refreshed = await guarded(() => listMyLives());
+        if (refreshed) setSavedLives(refreshed);
+      }
+    }
+  }
+
+  async function onAdminLifeDelete(lifeId: string) {
+    if (!window.confirm('确认永久删除这个人生档案？')) return;
+    const target = adminLives?.find((item) => item.id === lifeId);
+    const result = await guarded(() => deleteAdminLife(lifeId));
+    if (result) {
+      setAdminLives((prev) => prev?.filter((item) => item.id !== lifeId) ?? null);
+      if (target?.user_id) {
+        setAdminUsers((prev) => prev?.map((item) => item.id === target.user_id ? { ...item, lives_count: Math.max(0, item.lives_count - 1) } : item) ?? null);
+      }
+      if (target?.user_id === user?.id) {
+        const refreshed = await guarded(() => listMyLives());
+        if (refreshed) setSavedLives(refreshed);
+      }
+      if (snapshot?.life.id === lifeId) {
+        setSnapshot(null);
+        setTimeline(null);
+        setReport(null);
+        setView('create');
+      }
+    }
   }
 
   async function onAdminUserCreate(payload: AdminUserCreate) {
@@ -528,7 +561,7 @@ function App() {
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
-        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} />}
+        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} />}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
@@ -949,9 +982,10 @@ function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null
   return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
-function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string) => void }) {
+function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onArchiveLife, onDeleteLife }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void }) {
   const [activeTab, setActiveTab] = useState<'users' | 'lives'>('users');
   const [selectedUserId, setSelectedUserId] = useState('');
+  const [includeArchived, setIncludeArchived] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -986,7 +1020,12 @@ function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpd
 
   function changeLifeFilter(userId: string) {
     setSelectedUserId(userId);
-    onLoadLives(userId || undefined);
+    onLoadLives(userId || undefined, includeArchived);
+  }
+
+  function changeArchivedFilter(checked: boolean) {
+    setIncludeArchived(checked);
+    onLoadLives(selectedUserId || undefined, checked);
   }
 
   return (
@@ -1069,25 +1108,33 @@ function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpd
             <label>按用户筛选</label>
             <select value={selectedUserId} onChange={(event) => changeLifeFilter(event.target.value)} disabled={busy}>
               <option value="">全部用户</option>
-              {users.map((item) => <option key={item.id} value={item.id}>{item.username}</option>)}
+              {loadedUsers.map((item) => <option key={item.id} value={item.id}>{item.username}</option>)}
             </select>
-            <button onClick={() => onLoadLives(selectedUserId || undefined)} disabled={busy}>刷新</button>
+            <label className="admin-toggle"><input type="checkbox" checked={includeArchived} onChange={(event) => changeArchivedFilter(event.target.checked)} disabled={busy} /><span>包含归档</span></label>
+            <button onClick={() => onLoadLives(selectedUserId || undefined, includeArchived)} disabled={busy}>刷新</button>
           </div>
           {!lives ? (
-            <EmptyState icon={<Archive />} text="人生档案列表尚未载入" action="读取档案" onAction={() => onLoadLives(selectedUserId || undefined)} />
+            <EmptyState icon={<Archive />} text="人生档案列表尚未载入" action="读取档案" onAction={() => onLoadLives(selectedUserId || undefined, includeArchived)} />
           ) : (
             <div className="admin-lives">
-              <header><span>人生</span><span>用户</span><span>出生</span><span>当前</span><span>状态</span><span>创建时间</span></header>
-              {lives.map((life) => (
-                <article key={life.id} className="admin-life-row">
-                  <strong>{life.name}</strong>
-                  <span>{life.username ?? '未归属'}</span>
-                  <span>{life.birth_year}</span>
-                  <span>{life.current_year} / {life.age} 岁</span>
-                  <span>{life.is_alive ? '存活' : '已死亡'}</span>
-                  <small>{new Date(life.created_at).toLocaleString()}</small>
-                </article>
-              ))}
+              <header><span>人生</span><span>用户</span><span>出生</span><span>当前</span><span>状态</span><span>创建时间</span><span>操作</span></header>
+              {lives.map((life) => {
+                const archived = Boolean(life.archived_at);
+                return (
+                  <article key={life.id} className={`admin-life-row${archived ? ' archived' : ''}`}>
+                    <strong>{life.name}</strong>
+                    <span>{life.username ?? '未归属'}</span>
+                    <span>{life.birth_year}</span>
+                    <span>{life.current_year} / {life.age} 岁</span>
+                    <span>{archived ? '已归档' : life.is_alive ? '存活' : '已死亡'}</span>
+                    <small>{new Date(life.created_at).toLocaleString()}</small>
+                    <div className="admin-actions">
+                      <button className="small" disabled={busy} onClick={() => onArchiveLife(life.id, !archived)}>{archived ? '取消归档' : '归档'}</button>
+                      <button className="small danger" disabled={busy} onClick={() => onDeleteLife(life.id)}><Trash2 size={14} /></button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </div>
