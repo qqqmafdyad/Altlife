@@ -909,7 +909,9 @@ function ChoiceCard({ choice, disabled, onChoose }: { choice: Choice; disabled: 
 }
 
 function EffectList({ effect }: { effect: Record<string, number> }) {
-  return <div className="effects">{Object.entries(effect).map(([key, value]) => <span key={key} className={value >= 0 ? 'plus' : 'minus'}>{attrLabels[key] ?? key} {value > 0 ? '+' : ''}{value}</span>)}</div>;
+  const visibleEffects = Object.entries(effect).filter(([key]) => key in attrLabels);
+  if (!visibleEffects.length) return null;
+  return <div className="effects">{visibleEffects.map(([key, value]) => <span key={key} className={value >= 0 ? 'plus' : 'minus'}>{attrLabels[key]} {value > 0 ? '+' : ''}{value}</span>)}</div>;
 }
 
 function Stat({ label, value }: { label: string; value: number }) {
