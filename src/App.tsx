@@ -1,7 +1,7 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react';
-import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, RotateCcw, Search, Send, Settings, Share2, Trash2, X } from 'lucide-react';
-import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listMyLives, login, logout, parseCustomChoice, register, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream } from './api';
-import type { AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
+import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
+import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, updateAdminUser } from './api';
+import type { AdminUser, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -55,7 +55,7 @@ const chips = {
   weaknesses: ['拖延', '冲动', '孤独', '敏感', '社交迟钝', '摇摆']
 };
 
-type View = 'create' | 'year' | 'timeline' | 'death' | 'report';
+type View = 'create' | 'year' | 'timeline' | 'death' | 'report' | 'admin';
 type SharedView = 'year' | 'timeline' | 'death' | 'report';
 
 type GenerationDraft = {
@@ -173,6 +173,7 @@ function App() {
   const [sharedView, setSharedView] = useState<SharedView>('year');
   const [shareLinks, setShareLinks] = useState<Record<string, LifeShareInfo | null>>({});
   const [modelTier, setModelTier] = useState<ModelTierStatus | null>(null);
+  const [adminUsers, setAdminUsers] = useState<AdminUser[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState('');
@@ -276,6 +277,7 @@ function App() {
       await logout();
       setUser(null);
       setSavedLives([]);
+      setAdminUsers(null);
       setSnapshot(null);
       setTimeline(null);
       setReport(null);
@@ -382,6 +384,22 @@ function App() {
     }
   }
 
+  async function openAdmin() {
+    const result = await guarded(() => listAdminUsers());
+    if (result) {
+      setAdminUsers(result);
+      setView('admin');
+    }
+  }
+
+  async function onAdminUserUpdate(userId: string, isAdmin: boolean) {
+    const result = await guarded(() => updateAdminUser(userId, { is_admin: isAdmin }));
+    if (result) {
+      setAdminUsers((prev) => prev?.map((item) => item.id === result.id ? result : item) ?? [result]);
+      if (user?.id === result.id) setUser({ ...user, is_admin: result.is_admin });
+    }
+  }
+
   async function openReport() {
     if (!snapshot) return;
     const result = await guarded(() => getReport(snapshot.life.id));
@@ -441,6 +459,7 @@ function App() {
           <NavButton number="03" active={view === 'timeline'} disabled={navDisabled} onClick={openTimeline}>时间线</NavButton>
           <NavButton number="04" active={view === 'death'} disabled={!snapshot || snapshot.life.is_alive} onClick={() => setView('death')}>死亡结算</NavButton>
           <NavButton number="05" active={view === 'report'} disabled={!snapshot || snapshot.life.is_alive} onClick={openReport}>报告</NavButton>
+          {user?.is_admin && <NavButton number="06" active={view === 'admin'} onClick={openAdmin}>后台管理</NavButton>}
         </nav>
         <div className="folder-card">
           <Archive size={28} />
@@ -467,6 +486,7 @@ function App() {
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
+        {user && view === 'admin' && <AdminPanel users={adminUsers} currentUserId={user.id} busy={busy} onLoad={openAdmin} onUpdate={onAdminUserUpdate} />}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
@@ -809,6 +829,30 @@ function Stat({ label, value }: { label: string; value: number }) {
 function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null; onLoad: () => void }) {
   if (!timeline) return <EmptyState icon={<BookOpen />} text="时间线尚未载入" action="读取时间线" onAction={onLoad} />;
   return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
+}
+
+function AdminPanel({ users, currentUserId, busy, onLoad, onUpdate }: { users: AdminUser[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onUpdate: (userId: string, isAdmin: boolean) => void }) {
+  if (!users) return <EmptyState icon={<Shield />} text="后台用户列表尚未载入" action="读取后台" onAction={onLoad} />;
+  return (
+    <Panel eyebrow="06 后台" title="用户管理" subtitle="管理用户的后台访问权限。">
+      <div className="admin-users">
+        <header><span>用户</span><span>人生档案</span><span>管理员</span></header>
+        {users.map((item) => (
+          <article key={item.id} className="admin-user-row">
+            <div className="admin-user-meta">
+              <strong>{item.username}{item.id === currentUserId ? '（你）' : ''}</strong>
+              <small>{new Date(item.created_at).toLocaleString()}</small>
+            </div>
+            <span>{item.lives_count}</span>
+            <label className="admin-toggle">
+              <input type="checkbox" checked={item.is_admin} disabled={busy || item.id === currentUserId} onChange={(event) => onUpdate(item.id, event.target.checked)} />
+              <span>{item.is_admin ? '已开启' : '未开启'}</span>
+            </label>
+          </article>
+        ))}
+      </div>
+    </Panel>
+  );
 }
 
 function DeathPanel({ snapshot, onReport, onRestart }: { snapshot: LifeSnapshot; onReport: () => void; onRestart: () => void }) {

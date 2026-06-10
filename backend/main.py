@@ -12,11 +12,13 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from . import llm, store
 from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, ModelTier, normalize_model_tier
 from .models import (
+    AdminUser,
+    AdminUserUpdate,
     AnnualTurn,
     AuthResponse,
     Choice,
@@ -73,12 +75,17 @@ def startup() -> None:
     store.init_db()
 
 
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def robots_txt() -> str:
+    return "User-agent: *\nDisallow: /\n"
+
+
 def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
 def user_profile(user: dict) -> UserProfile:
-    return UserProfile(id=user["id"], username=user["username"], created_at=user["created_at"])
+    return UserProfile(id=user["id"], username=user["username"], created_at=user["created_at"], is_admin=bool(user.get("is_admin")))
 
 
 def hash_password(password: str) -> str:
@@ -127,6 +134,12 @@ def require_user(
     user = store.get_session_user(session_id, now_iso())
     if not user:
         raise HTTPException(status_code=401, detail="Session expired")
+    return user
+
+
+def require_admin(user: dict = Depends(require_user)) -> dict:
+    if not bool(user.get("is_admin")):
+        raise HTTPException(status_code=403, detail="Admin access required")
     return user
 
 
@@ -441,6 +454,21 @@ def me(user: dict = Depends(require_user)) -> AuthResponse:
 @app.get("/api/me/lives", response_model=list[LifeSummary])
 def my_lives(user: dict = Depends(require_user)) -> list[LifeSummary]:
     return [LifeSummary.model_validate(item) for item in store.list_life_summaries(user["id"])]
+
+
+@app.get("/api/admin/users", response_model=list[AdminUser])
+def admin_users(_: dict = Depends(require_admin)) -> list[AdminUser]:
+    return [AdminUser.model_validate(item) for item in store.list_admin_users()]
+
+
+@app.patch("/api/admin/users/{user_id}", response_model=AdminUser)
+def update_admin_user(user_id: str, body: AdminUserUpdate, admin: dict = Depends(require_admin)) -> AdminUser:
+    if user_id == admin["id"] and not body.is_admin:
+        raise HTTPException(status_code=400, detail="Cannot remove your own admin access")
+    updated = store.set_user_admin(user_id, body.is_admin)
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found")
+    return AdminUser.model_validate(updated)
 
 
 @app.get("/api/me/model-tier", response_model=ModelTierStatus)

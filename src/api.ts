@@ -1,4 +1,4 @@
-import type { AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse } from './types';
+import type { AdminUser, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -103,6 +103,17 @@ export function getMe() {
 
 export function listMyLives() {
   return request<LifeSummary[]>('/api/me/lives');
+}
+
+export function listAdminUsers() {
+  return request<AdminUser[]>('/api/admin/users');
+}
+
+export function updateAdminUser(userId: string, payload: AdminUserUpdate) {
+  return request<AdminUser>(`/api/admin/users/${userId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
 }
 
 export function getModelTier() {

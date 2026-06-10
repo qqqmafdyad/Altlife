@@ -6,10 +6,23 @@ export type UserProfile = {
   id: string;
   username: string;
   created_at: string;
+  is_admin: boolean;
 };
 
 export type AuthResponse = {
   user: UserProfile;
+};
+
+export type AdminUser = {
+  id: string;
+  username: string;
+  created_at: string;
+  is_admin: boolean;
+  lives_count: number;
+};
+
+export type AdminUserUpdate = {
+  is_admin: boolean;
 };
 
 export type LifeSummary = {

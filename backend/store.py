@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  is_admin INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -94,9 +95,17 @@ def connect() -> sqlite3.Connection:
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(lives)").fetchall()}
-        if "user_id" not in columns:
+        live_columns = {row["name"] for row in conn.execute("PRAGMA table_info(lives)").fetchall()}
+        if "user_id" not in live_columns:
             conn.execute("ALTER TABLE lives ADD COLUMN user_id TEXT")
+        user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "is_admin" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        admin_count = conn.execute("SELECT COUNT(*) AS count FROM users WHERE is_admin = 1").fetchone()["count"]
+        if admin_count == 0:
+            first_user = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
+            if first_user:
+                conn.execute("UPDATE users SET is_admin = 1 WHERE id = ?", (first_user["id"],))
 
 
 def create_user(user: dict[str, Any]) -> None:
@@ -195,6 +204,47 @@ def list_life_summaries(user_id: str) -> list[dict[str, Any]]:
             }
         )
     return summaries
+
+
+def list_admin_users() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT users.id, users.username, users.created_at, users.is_admin, COUNT(lives.id) AS lives_count
+            FROM users
+            LEFT JOIN lives ON lives.user_id = users.id
+            GROUP BY users.id, users.username, users.created_at, users.is_admin
+            ORDER BY users.created_at DESC
+            """
+        ).fetchall()
+    users = []
+    for row in rows:
+        user = dict(row)
+        user["is_admin"] = bool(user["is_admin"])
+        user["lives_count"] = int(user["lives_count"])
+        users.append(user)
+    return users
+
+
+def set_user_admin(user_id: str, is_admin: bool) -> dict[str, Any] | None:
+    with connect() as conn:
+        conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (1 if is_admin else 0, user_id))
+        row = conn.execute(
+            """
+            SELECT users.id, users.username, users.created_at, users.is_admin, COUNT(lives.id) AS lives_count
+            FROM users
+            LEFT JOIN lives ON lives.user_id = users.id
+            WHERE users.id = ?
+            GROUP BY users.id, users.username, users.created_at, users.is_admin
+            """,
+            (user_id,),
+        ).fetchone()
+    if not row:
+        return None
+    user = dict(row)
+    user["is_admin"] = bool(user["is_admin"])
+    user["lives_count"] = int(user["lives_count"])
+    return user
 
 
 def get_model_preference(user_id: str) -> str | None:

@@ -829,6 +829,58 @@ select {
   line-height: 1.55;
 }
 
+.admin-users {
+  display: grid;
+  gap: 10px;
+  max-width: 900px;
+}
+
+.admin-users header,
+.admin-user-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) 120px 140px;
+  align-items: center;
+  gap: 14px;
+}
+
+.admin-users header {
+  padding: 0 12px 8px;
+  color: #806f55;
+  font-size: 13px;
+  font-weight: 800;
+  border-bottom: 1px solid #d5c8ad;
+}
+
+.admin-user-row {
+  padding: 12px;
+  border: 1px solid #d4c6a9;
+  border-radius: 7px;
+  background: rgba(250, 245, 234, 0.72);
+}
+
+.admin-user-meta {
+  display: grid;
+  gap: 3px;
+}
+
+.admin-user-meta small,
+.admin-user-row > span {
+  color: #7d6d54;
+}
+
+.admin-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #554b3b;
+  font-size: 13px;
+}
+
+.admin-toggle input {
+  width: 18px;
+  height: 18px;
+}
+
 .letter-overlay {
   position: fixed;
   inset: 0;

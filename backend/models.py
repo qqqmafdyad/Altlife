@@ -71,11 +71,24 @@ class UserProfile(BaseModel):
     id: str
     username: str
     created_at: str
+    is_admin: bool = False
 
 
 class AuthResponse(BaseModel):
     user: UserProfile
     session_token: str | None = None
+
+
+class AdminUser(BaseModel):
+    id: str
+    username: str
+    created_at: str
+    is_admin: bool = False
+    lives_count: int = 0
+
+
+class AdminUserUpdate(BaseModel):
+    is_admin: bool
 
 
 class ModelTierRequest(BaseModel):
