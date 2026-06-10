@@ -208,8 +208,10 @@ def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> Mo
     if selected not in enabled_tiers:
         selected = DEFAULT_MODEL_TIER if DEFAULT_MODEL_TIER in enabled_tiers else (enabled_tiers[0] if enabled_tiers else DEFAULT_MODEL_TIER)
         store.set_model_preference(user["id"], selected)
+    high_daily_limit_value = user.get("high_daily_limit")
+    high_daily_limit = HIGH_TIER_DAILY_LIMIT if high_daily_limit_value is None else int(high_daily_limit_value)
     used = store.get_high_model_usage(user["id"], today_key())
-    remaining = max(0, HIGH_TIER_DAILY_LIMIT - used)
+    remaining = max(0, high_daily_limit - used)
     if is_quota_model_tier(selected) and remaining <= 0:
         selected = DEFAULT_MODEL_TIER
         store.set_model_preference(user["id"], selected)
@@ -218,7 +220,7 @@ def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> Mo
         effective_tier=effective_tier or selected,
         available_tiers=enabled_tiers,
         beta_enabled=beta_enabled,
-        high_daily_limit=HIGH_TIER_DAILY_LIMIT,
+        high_daily_limit=high_daily_limit,
         high_remaining=remaining,
         high_exhausted=remaining <= 0,
     )
@@ -244,12 +246,14 @@ def consume_model_tier(user: dict) -> ModelTier:
         store.set_model_preference(user["id"], selected)
     if not is_quota_model_tier(selected):
         return selected
+    high_daily_limit_value = user.get("high_daily_limit")
+    high_daily_limit = HIGH_TIER_DAILY_LIMIT if high_daily_limit_value is None else int(high_daily_limit_value)
     used = store.get_high_model_usage(user["id"], today_key())
-    if used >= HIGH_TIER_DAILY_LIMIT:
+    if used >= high_daily_limit:
         store.set_model_preference(user["id"], DEFAULT_MODEL_TIER)
         return DEFAULT_MODEL_TIER
     new_used = store.increment_high_model_usage(user["id"], today_key())
-    if new_used >= HIGH_TIER_DAILY_LIMIT:
+    if new_used >= high_daily_limit:
         store.set_model_preference(user["id"], DEFAULT_MODEL_TIER)
     return selected
 
@@ -561,7 +565,7 @@ def my_lives(user: dict = Depends(require_user)) -> list[LifeSummary]:
 
 @app.get("/api/admin/users", response_model=list[AdminUser])
 def admin_users(_: dict = Depends(require_admin)) -> list[AdminUser]:
-    return [AdminUser.model_validate(item) for item in store.list_admin_users()]
+    return [AdminUser.model_validate(item) for item in store.list_admin_users(today_key())]
 
 
 @app.get("/api/admin/lives", response_model=list[AdminLifeSummary])
@@ -639,7 +643,9 @@ def create_admin_user(body: AdminUserCreate, _: dict = Depends(require_admin)) -
                 "is_admin": body.is_admin,
                 "beta_enabled": body.beta_enabled,
                 "is_banned": body.is_banned,
-            }
+                "high_daily_limit": HIGH_TIER_DAILY_LIMIT,
+            },
+            today_key(),
         )
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=409, detail="Username already exists") from None
@@ -673,7 +679,11 @@ def update_admin_user(user_id: str, body: AdminUserUpdate, admin: dict = Depends
         if user_id == admin["id"] and body.is_banned:
             raise HTTPException(status_code=400, detail="Cannot ban yourself")
         updates["is_banned"] = body.is_banned
-    updated = store.admin_update_user(user_id, updates)
+    if body.high_daily_limit is not None:
+        updates["high_daily_limit"] = body.high_daily_limit
+    if body.high_used_today is not None:
+        updates["high_used_today"] = body.high_used_today
+    updated = store.admin_update_user(user_id, updates, today_key())
     if not updated:
         raise HTTPException(status_code=404, detail="User not found")
     return AdminUser.model_validate(updated)
@@ -718,7 +728,9 @@ def get_model_tier(user: dict = Depends(require_user)) -> ModelTierStatus:
 @app.put("/api/me/model-tier", response_model=ModelTierStatus)
 def set_model_tier(body: ModelTierRequest, user: dict = Depends(require_user)) -> ModelTierStatus:
     tier = normalize_model_tier(body.tier, beta_enabled=bool(user.get("beta_enabled")))
-    if is_quota_model_tier(tier) and store.get_high_model_usage(user["id"], today_key()) >= HIGH_TIER_DAILY_LIMIT:
+    high_daily_limit_value = user.get("high_daily_limit")
+    high_daily_limit = HIGH_TIER_DAILY_LIMIT if high_daily_limit_value is None else int(high_daily_limit_value)
+    if is_quota_model_tier(tier) and store.get_high_model_usage(user["id"], today_key()) >= high_daily_limit:
         tier = DEFAULT_MODEL_TIER
     store.set_model_preference(user["id"], tier)
     return model_tier_status(user)

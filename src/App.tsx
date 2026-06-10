@@ -1150,6 +1150,8 @@ function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreat
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editUsername, setEditUsername] = useState('');
   const [editPassword, setEditPassword] = useState('');
+  const [editHighLimit, setEditHighLimit] = useState('');
+  const [editHighUsed, setEditHighUsed] = useState('');
 
   if (!users) return <EmptyState icon={<Shield />} text="后台用户列表尚未载入" action="读取后台" onAction={onLoad} />;
   const loadedUsers = users;
@@ -1162,14 +1164,22 @@ function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreat
   }
 
   function startEdit(item: AdminUser) {
-    setEditingId(item.id); setEditUsername(item.username); setEditPassword('');
+    setEditingId(item.id);
+    setEditUsername(item.username);
+    setEditPassword('');
+    setEditHighLimit(String(item.high_daily_limit));
+    setEditHighUsed(String(item.high_used_today));
   }
 
   function saveEdit(userId: string) {
     const payload: AdminUserUpdate = {};
     const original = loadedUsers.find((item) => item.id === userId);
+    const highLimit = Number.parseInt(editHighLimit, 10);
+    const highUsed = Number.parseInt(editHighUsed, 10);
     if (editUsername.trim() && editUsername.trim() !== original?.username) payload.username = editUsername.trim();
     if (editPassword.trim()) payload.password = editPassword;
+    if (Number.isFinite(highLimit) && highLimit >= 0 && highLimit !== original?.high_daily_limit) payload.high_daily_limit = highLimit;
+    if (Number.isFinite(highUsed) && highUsed >= 0 && highUsed !== original?.high_used_today) payload.high_used_today = highUsed;
     if (Object.keys(payload).length > 0) onUpdate(userId, payload);
     setEditingId(null);
   }
@@ -1207,7 +1217,7 @@ function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreat
             </form>
           )}
           <div className="admin-users">
-            <header><span>用户</span><span>档案</span><span>管理员</span><span>Beta</span><span>封禁</span><span>操作</span></header>
+            <header><span>用户</span><span>档案</span><span>高级额度</span><span>管理员</span><span>Beta</span><span>封禁</span><span>操作</span></header>
             {loadedUsers.map((item) => {
               const isSelf = item.id === currentUserId;
               const editing = editingId === item.id;
@@ -1227,6 +1237,16 @@ function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreat
                     )}
                   </div>
                   <span>{item.lives_count}</span>
+                  <div className="admin-quota-cell">
+                    {editing ? (
+                      <>
+                        <label><span>上限</span><input type="number" min={0} max={10000} value={editHighLimit} onChange={(event) => setEditHighLimit(event.target.value)} /></label>
+                        <label><span>已用</span><input type="number" min={0} max={10000} value={editHighUsed} onChange={(event) => setEditHighUsed(event.target.value)} /></label>
+                      </>
+                    ) : (
+                      <span>{item.high_used_today} / {item.high_daily_limit}</span>
+                    )}
+                  </div>
                   <label className="admin-toggle">
                     <input type="checkbox" checked={item.is_admin} disabled={busy || isSelf} onChange={(event) => onUpdate(item.id, { is_admin: event.target.checked })} />
                     <span>{item.is_admin ? '是' : '否'}</span>

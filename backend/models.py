@@ -91,6 +91,8 @@ class AdminUser(BaseModel):
     beta_enabled: bool = False
     is_banned: bool = False
     lives_count: int = 0
+    high_daily_limit: int
+    high_used_today: int
 
 
 class AdminUserCreate(BaseModel):
@@ -107,6 +109,8 @@ class AdminUserUpdate(BaseModel):
     is_admin: bool | None = None
     beta_enabled: bool | None = None
     is_banned: bool | None = None
+    high_daily_limit: int | None = Field(default=None, ge=0, le=10000)
+    high_used_today: int | None = Field(default=None, ge=0, le=10000)
 
 
 class ModelTierRequest(BaseModel):

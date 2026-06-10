@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_admin INTEGER NOT NULL DEFAULT 0,
   beta_enabled INTEGER NOT NULL DEFAULT 0,
   is_banned INTEGER NOT NULL DEFAULT 0,
+  high_daily_limit INTEGER NOT NULL DEFAULT 20,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -118,6 +119,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN beta_enabled INTEGER NOT NULL DEFAULT 0")
         if "is_banned" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0")
+        if "high_daily_limit" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN high_daily_limit INTEGER NOT NULL DEFAULT 20")
         admin_count = conn.execute("SELECT COUNT(*) AS count FROM users WHERE is_admin = 1").fetchone()["count"]
         if admin_count == 0:
             first_user = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
@@ -311,26 +314,28 @@ def delete_report(life_id: str) -> None:
         conn.execute("DELETE FROM reports WHERE life_id = ?", (life_id,))
 
 
-def list_admin_users() -> list[dict[str, Any]]:
+def list_admin_users(usage_date: str) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, COUNT(lives.id) AS lives_count
+            SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.high_daily_limit, COALESCE(model_usage.high_count, 0) AS high_used_today, COUNT(lives.id) AS lives_count
             FROM users
             LEFT JOIN lives ON lives.user_id = users.id
-            GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned
+            LEFT JOIN model_usage ON model_usage.user_id = users.id AND model_usage.usage_date = ?
+            GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.high_daily_limit, model_usage.high_count
             ORDER BY users.created_at DESC
-            """
+            """,
+            (usage_date,),
         ).fetchall()
     return [_coerce_admin_user(row) for row in rows]
 
 
-def admin_create_user(user: dict[str, Any]) -> dict[str, Any] | None:
+def admin_create_user(user: dict[str, Any], usage_date: str) -> dict[str, Any] | None:
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO users (id, username, password_hash, is_admin, beta_enabled, is_banned)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO users (id, username, password_hash, is_admin, beta_enabled, is_banned, high_daily_limit)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user["id"],
@@ -339,14 +344,15 @@ def admin_create_user(user: dict[str, Any]) -> dict[str, Any] | None:
                 1 if user.get("is_admin") else 0,
                 1 if user.get("beta_enabled") else 0,
                 1 if user.get("is_banned") else 0,
+                int(user.get("high_daily_limit", 20)),
             ),
         )
-        row = _admin_user_row(conn, user["id"])
+        row = _admin_user_row(conn, user["id"], usage_date)
     return _coerce_admin_user(row)
 
 
-def admin_update_user(user_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
-    allowed = {"username", "password_hash", "is_admin", "beta_enabled", "is_banned"}
+def admin_update_user(user_id: str, updates: dict[str, Any], usage_date: str) -> dict[str, Any] | None:
+    allowed = {"username", "password_hash", "is_admin", "beta_enabled", "is_banned", "high_daily_limit"}
     assignments = []
     values: list[Any] = []
     for key, value in updates.items():
@@ -365,7 +371,15 @@ def admin_update_user(user_id: str, updates: dict[str, Any]) -> dict[str, Any] |
                 conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             if updates.get("beta_enabled") is False:
                 conn.execute("UPDATE model_preferences SET tier = 'mid', updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND tier IN ('diffusion', 'ultra', 'router')", (user_id,))
-        row = _admin_user_row(conn, user_id)
+        if "high_used_today" in updates:
+            conn.execute(
+                """
+                INSERT INTO model_usage (user_id, usage_date, high_count) VALUES (?, ?, ?)
+                ON CONFLICT(user_id, usage_date) DO UPDATE SET high_count = excluded.high_count
+                """,
+                (user_id, usage_date, updates["high_used_today"]),
+            )
+        row = _admin_user_row(conn, user_id, usage_date)
     return _coerce_admin_user(row)
 
 
@@ -395,12 +409,12 @@ def admin_count_users(is_admin: bool | None = None) -> int:
     return int(row["count"])
 
 
-def set_user_admin(user_id: str, is_admin: bool) -> dict[str, Any] | None:
-    return admin_update_user(user_id, {"is_admin": is_admin})
+def set_user_admin(user_id: str, is_admin: bool, usage_date: str) -> dict[str, Any] | None:
+    return admin_update_user(user_id, {"is_admin": is_admin}, usage_date)
 
 
-def set_user_beta(user_id: str, beta_enabled: bool) -> dict[str, Any] | None:
-    return admin_update_user(user_id, {"beta_enabled": beta_enabled})
+def set_user_beta(user_id: str, beta_enabled: bool, usage_date: str) -> dict[str, Any] | None:
+    return admin_update_user(user_id, {"beta_enabled": beta_enabled}, usage_date)
 
 
 def delete_life(life_id: str, conn: sqlite3.Connection | None = None) -> bool:
@@ -422,16 +436,17 @@ def delete_life(life_id: str, conn: sqlite3.Connection | None = None) -> bool:
             conn.close()
 
 
-def _admin_user_row(conn: sqlite3.Connection, user_id: str) -> sqlite3.Row | None:
+def _admin_user_row(conn: sqlite3.Connection, user_id: str, usage_date: str) -> sqlite3.Row | None:
     return conn.execute(
         """
-        SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, COUNT(lives.id) AS lives_count
+        SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.high_daily_limit, COALESCE(model_usage.high_count, 0) AS high_used_today, COUNT(lives.id) AS lives_count
         FROM users
         LEFT JOIN lives ON lives.user_id = users.id
+        LEFT JOIN model_usage ON model_usage.user_id = users.id AND model_usage.usage_date = ?
         WHERE users.id = ?
-        GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned
+        GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.high_daily_limit, model_usage.high_count
         """,
-        (user_id,),
+        (usage_date, user_id),
     ).fetchone()
 
 
@@ -443,6 +458,8 @@ def _coerce_admin_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
     user["beta_enabled"] = bool(user["beta_enabled"])
     user["is_banned"] = bool(user["is_banned"])
     user["lives_count"] = int(user["lives_count"])
+    user["high_daily_limit"] = int(user["high_daily_limit"])
+    user["high_used_today"] = int(user["high_used_today"])
     return user
 
 

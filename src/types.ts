@@ -23,6 +23,8 @@ export type AdminUser = {
   beta_enabled: boolean;
   is_banned: boolean;
   lives_count: number;
+  high_daily_limit: number;
+  high_used_today: number;
 };
 
 export type AdminUserCreate = {
@@ -39,6 +41,8 @@ export type AdminUserUpdate = {
   is_admin?: boolean;
   beta_enabled?: boolean;
   is_banned?: boolean;
+  high_daily_limit?: number;
+  high_used_today?: number;
 };
 
 export type AdminLifeSummary = {
