@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
 import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
-import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, updateAdminUser } from './api';
-import type { AdminUser, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
+import { commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminUser, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, updateAdminUser } from './api';
+import type { AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -408,13 +408,24 @@ function App() {
     }
   }
 
-  async function onAdminUserUpdate(userId: string, payload: { is_admin?: boolean; beta_enabled?: boolean }) {
+  async function onAdminUserCreate(payload: AdminUserCreate) {
+    const result = await guarded(() => createAdminUser(payload));
+    if (result) setAdminUsers((prev) => [result, ...(prev ?? [])]);
+  }
+
+  async function onAdminUserUpdate(userId: string, payload: AdminUserUpdate) {
     const result = await guarded(() => updateAdminUser(userId, payload));
     if (result) {
       setAdminUsers((prev) => prev?.map((item) => item.id === result.id ? result : item) ?? [result]);
-      if (user?.id === result.id) setUser({ ...user, is_admin: result.is_admin, beta_enabled: result.beta_enabled });
+      if (user?.id === result.id) setUser({ ...user, username: result.username, is_admin: result.is_admin, beta_enabled: result.beta_enabled, is_banned: result.is_banned });
       await refreshModelTier();
     }
+  }
+
+  async function onAdminUserDelete(userId: string) {
+    if (!window.confirm('确认删除这个用户及其所有人生档案？')) return;
+    const result = await guarded(() => deleteAdminUser(userId));
+    if (result) setAdminUsers((prev) => prev?.filter((item) => item.id !== userId) ?? null);
   }
 
   async function openReport() {
@@ -506,7 +517,7 @@ function App() {
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
-        {user && view === 'admin' && <AdminPanel users={adminUsers} currentUserId={user.id} busy={busy} onLoad={openAdmin} onUpdate={onAdminUserUpdate} />}
+        {user && view === 'admin' && <AdminPanel users={adminUsers} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} />}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
@@ -927,29 +938,101 @@ function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null
   return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
-function AdminPanel({ users, currentUserId, busy, onLoad, onUpdate }: { users: AdminUser[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onUpdate: (userId: string, payload: { is_admin?: boolean; beta_enabled?: boolean }) => void }) {
+function AdminPanel({ users, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete }: { users: AdminUser[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void }) {
+  const [showCreate, setShowCreate] = useState(false);
+  const [newUsername, setNewUsername] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newIsAdmin, setNewIsAdmin] = useState(false);
+  const [newBeta, setNewBeta] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editUsername, setEditUsername] = useState('');
+  const [editPassword, setEditPassword] = useState('');
+
   if (!users) return <EmptyState icon={<Shield />} text="后台用户列表尚未载入" action="读取后台" onAction={onLoad} />;
+
+  function handleCreate(event: FormEvent) {
+    event.preventDefault();
+    if (!newUsername.trim() || !newPassword.trim()) return;
+    onCreate({ username: newUsername.trim(), password: newPassword, is_admin: newIsAdmin, beta_enabled: newBeta });
+    setNewUsername(''); setNewPassword(''); setNewIsAdmin(false); setNewBeta(false); setShowCreate(false);
+  }
+
+  function startEdit(item: AdminUser) {
+    setEditingId(item.id); setEditUsername(item.username); setEditPassword('');
+  }
+
+  function saveEdit(userId: string) {
+    const payload: AdminUserUpdate = {};
+    const original = users!.find((item) => item.id === userId);
+    if (editUsername.trim() && editUsername.trim() !== original?.username) payload.username = editUsername.trim();
+    if (editPassword.trim()) payload.password = editPassword;
+    if (Object.keys(payload).length > 0) onUpdate(userId, payload);
+    setEditingId(null);
+  }
+
   return (
-    <Panel eyebrow="06 后台" title="用户管理" subtitle="管理用户的后台访问和 Beta 模型权限。">
+    <Panel eyebrow="06 后台" title="用户管理" subtitle="封禁、删除、增加、修改用户。">
+      <div className="admin-toolbar">
+        <button className="primary" onClick={() => setShowCreate(!showCreate)}>{showCreate ? '取消' : '创建用户'}</button>
+      </div>
+      {showCreate && (
+        <form className="admin-create-form" onSubmit={handleCreate}>
+          <input type="text" placeholder="用户名（3-32位）" value={newUsername} onChange={(event) => setNewUsername(event.target.value)} required minLength={3} maxLength={32} pattern="^[A-Za-z0-9_\-]+$" />
+          <input type="password" placeholder="密码（至少8位）" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required minLength={8} maxLength={128} />
+          <label className="admin-toggle"><input type="checkbox" checked={newIsAdmin} onChange={(event) => setNewIsAdmin(event.target.checked)} /><span>管理员</span></label>
+          <label className="admin-toggle"><input type="checkbox" checked={newBeta} onChange={(event) => setNewBeta(event.target.checked)} /><span>Beta</span></label>
+          <button type="submit" className="primary" disabled={busy}>确认创建</button>
+        </form>
+      )}
       <div className="admin-users">
-        <header><span>用户</span><span>人生档案</span><span>管理员</span><span>Beta</span></header>
-        {users.map((item) => (
-          <article key={item.id} className="admin-user-row">
-            <div className="admin-user-meta">
-              <strong>{item.username}{item.id === currentUserId ? '（你）' : ''}</strong>
-              <small>{new Date(item.created_at).toLocaleString()}</small>
-            </div>
-            <span>{item.lives_count}</span>
-            <label className="admin-toggle">
-              <input type="checkbox" checked={item.is_admin} disabled={busy || item.id === currentUserId} onChange={(event) => onUpdate(item.id, { is_admin: event.target.checked })} />
-              <span>{item.is_admin ? '已开启' : '未开启'}</span>
-            </label>
-            <label className="admin-toggle">
-              <input type="checkbox" checked={item.beta_enabled} disabled={busy} onChange={(event) => onUpdate(item.id, { beta_enabled: event.target.checked })} />
-              <span>{item.beta_enabled ? '已开启' : '未开启'}</span>
-            </label>
-          </article>
-        ))}
+        <header><span>用户</span><span>档案</span><span>管理员</span><span>Beta</span><span>封禁</span><span>操作</span></header>
+        {users.map((item) => {
+          const isSelf = item.id === currentUserId;
+          const editing = editingId === item.id;
+          return (
+            <article key={item.id} className={`admin-user-row${item.is_banned ? ' banned' : ''}`}>
+              <div className="admin-user-meta">
+                {editing ? (
+                  <>
+                    <input type="text" className="admin-edit-input" value={editUsername} onChange={(event) => setEditUsername(event.target.value)} minLength={3} maxLength={32} />
+                    <input type="password" className="admin-edit-input" placeholder="新密码（留空不改）" value={editPassword} onChange={(event) => setEditPassword(event.target.value)} />
+                  </>
+                ) : (
+                  <>
+                    <strong>{item.username}{isSelf ? '（你）' : ''}{item.is_banned ? ' 🚫' : ''}</strong>
+                    <small>{new Date(item.created_at).toLocaleString()}</small>
+                  </>
+                )}
+              </div>
+              <span>{item.lives_count}</span>
+              <label className="admin-toggle">
+                <input type="checkbox" checked={item.is_admin} disabled={busy || isSelf} onChange={(event) => onUpdate(item.id, { is_admin: event.target.checked })} />
+                <span>{item.is_admin ? '是' : '否'}</span>
+              </label>
+              <label className="admin-toggle">
+                <input type="checkbox" checked={item.beta_enabled} disabled={busy} onChange={(event) => onUpdate(item.id, { beta_enabled: event.target.checked })} />
+                <span>{item.beta_enabled ? '是' : '否'}</span>
+              </label>
+              <label className="admin-toggle">
+                <input type="checkbox" checked={item.is_banned} disabled={busy || isSelf} onChange={(event) => onUpdate(item.id, { is_banned: event.target.checked })} />
+                <span>{item.is_banned ? '已封' : '正常'}</span>
+              </label>
+              <div className="admin-actions">
+                {editing ? (
+                  <>
+                    <button className="primary small" disabled={busy} onClick={() => saveEdit(item.id)}>保存</button>
+                    <button className="small" onClick={() => setEditingId(null)}>取消</button>
+                  </>
+                ) : (
+                  <>
+                    <button className="small" disabled={busy} onClick={() => startEdit(item)}><PenLine size={14} /></button>
+                    {!isSelf && <button className="small danger" disabled={busy} onClick={() => onDelete(item.id)}><Trash2 size={14} /></button>}
+                  </>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </div>
     </Panel>
   );

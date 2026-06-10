@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   is_admin INTEGER NOT NULL DEFAULT 0,
   beta_enabled INTEGER NOT NULL DEFAULT 0,
+  is_banned INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -104,6 +105,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
         if "beta_enabled" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN beta_enabled INTEGER NOT NULL DEFAULT 0")
+        if "is_banned" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0")
         admin_count = conn.execute("SELECT COUNT(*) AS count FROM users WHERE is_admin = 1").fetchone()["count"]
         if admin_count == 0:
             first_user = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
@@ -213,47 +216,121 @@ def list_admin_users() -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, COUNT(lives.id) AS lives_count
+            SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, COUNT(lives.id) AS lives_count
             FROM users
             LEFT JOIN lives ON lives.user_id = users.id
-            GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled
+            GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned
             ORDER BY users.created_at DESC
             """
         ).fetchall()
-    users = []
-    for row in rows:
-        user = dict(row)
-        user["is_admin"] = bool(user["is_admin"])
-        user["beta_enabled"] = bool(user["beta_enabled"])
-        user["lives_count"] = int(user["lives_count"])
-        users.append(user)
-    return users
+    return [_coerce_admin_user(row) for row in rows]
+
+
+def admin_create_user(user: dict[str, Any]) -> dict[str, Any] | None:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO users (id, username, password_hash, is_admin, beta_enabled, is_banned)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user["id"],
+                user["username"],
+                user["password_hash"],
+                1 if user.get("is_admin") else 0,
+                1 if user.get("beta_enabled") else 0,
+                1 if user.get("is_banned") else 0,
+            ),
+        )
+        row = _admin_user_row(conn, user["id"])
+    return _coerce_admin_user(row)
+
+
+def admin_update_user(user_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+    allowed = {"username", "password_hash", "is_admin", "beta_enabled", "is_banned"}
+    assignments = []
+    values: list[Any] = []
+    for key, value in updates.items():
+        if key not in allowed:
+            continue
+        assignments.append(f"{key} = ?")
+        if key in {"is_admin", "beta_enabled", "is_banned"}:
+            values.append(1 if value else 0)
+        else:
+            values.append(value)
+    with connect() as conn:
+        if assignments:
+            values.append(user_id)
+            conn.execute(f"UPDATE users SET {', '.join(assignments)} WHERE id = ?", tuple(values))
+            if updates.get("is_banned"):
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            if updates.get("beta_enabled") is False:
+                conn.execute("UPDATE model_preferences SET tier = 'mid', updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND tier IN ('diffusion', 'ultra', 'router')", (user_id,))
+        row = _admin_user_row(conn, user_id)
+    return _coerce_admin_user(row)
+
+
+def admin_delete_user(user_id: str) -> bool:
+    with connect() as conn:
+        row = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            return False
+        life_rows = conn.execute("SELECT id FROM lives WHERE user_id = ?", (user_id,)).fetchall()
+        for life_row in life_rows:
+            delete_life(life_row["id"], conn=conn)
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM model_preferences WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM model_usage WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM future_letters WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM life_shares WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    return True
+
+
+def admin_count_users(is_admin: bool | None = None) -> int:
+    with connect() as conn:
+        if is_admin is None:
+            row = conn.execute("SELECT COUNT(*) AS count FROM users").fetchone()
+        else:
+            row = conn.execute("SELECT COUNT(*) AS count FROM users WHERE is_admin = ?", (1 if is_admin else 0,)).fetchone()
+    return int(row["count"])
 
 
 def set_user_admin(user_id: str, is_admin: bool) -> dict[str, Any] | None:
-    with connect() as conn:
-        conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (1 if is_admin else 0, user_id))
-        row = _admin_user_row(conn, user_id)
-    return _coerce_admin_user(row)
+    return admin_update_user(user_id, {"is_admin": is_admin})
 
 
 def set_user_beta(user_id: str, beta_enabled: bool) -> dict[str, Any] | None:
-    with connect() as conn:
-        conn.execute("UPDATE users SET beta_enabled = ? WHERE id = ?", (1 if beta_enabled else 0, user_id))
-        if not beta_enabled:
-            conn.execute("UPDATE model_preferences SET tier = 'mid', updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND tier IN ('diffusion', 'ultra', 'router')", (user_id,))
-        row = _admin_user_row(conn, user_id)
-    return _coerce_admin_user(row)
+    return admin_update_user(user_id, {"beta_enabled": beta_enabled})
+
+
+def delete_life(life_id: str, conn: sqlite3.Connection | None = None) -> bool:
+    should_close = conn is None
+    if conn is None:
+        conn = connect()
+    try:
+        row = conn.execute("SELECT id FROM lives WHERE id = ?", (life_id,)).fetchone()
+        if not row:
+            return False
+        conn.execute("DELETE FROM turns WHERE life_id = ?", (life_id,))
+        conn.execute("DELETE FROM reports WHERE life_id = ?", (life_id,))
+        conn.execute("DELETE FROM future_letters WHERE life_id = ?", (life_id,))
+        conn.execute("DELETE FROM life_shares WHERE life_id = ?", (life_id,))
+        conn.execute("DELETE FROM lives WHERE id = ?", (life_id,))
+        return True
+    finally:
+        if should_close:
+            conn.close()
 
 
 def _admin_user_row(conn: sqlite3.Connection, user_id: str) -> sqlite3.Row | None:
     return conn.execute(
         """
-        SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, COUNT(lives.id) AS lives_count
+        SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, COUNT(lives.id) AS lives_count
         FROM users
         LEFT JOIN lives ON lives.user_id = users.id
         WHERE users.id = ?
-        GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled
+        GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned
         """,
         (user_id,),
     ).fetchone()
@@ -265,6 +342,7 @@ def _coerce_admin_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
     user = dict(row)
     user["is_admin"] = bool(user["is_admin"])
     user["beta_enabled"] = bool(user["beta_enabled"])
+    user["is_banned"] = bool(user["is_banned"])
     user["lives_count"] = int(user["lives_count"])
     return user
 

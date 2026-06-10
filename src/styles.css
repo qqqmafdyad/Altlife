@@ -880,18 +880,46 @@ select {
   border: 1px solid #c8b68f;
 }
 
+.admin-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+.admin-create-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 14px;
+  margin-bottom: 12px;
+  border: 1px dashed #c4b48e;
+  border-radius: 7px;
+  background: rgba(250, 245, 234, 0.5);
+}
+
+.admin-create-form input[type="text"],
+.admin-create-form input[type="password"] {
+  flex: 1 1 180px;
+  padding: 7px 10px;
+  border: 1px solid #c4b48e;
+  border-radius: 5px;
+  background: #fff;
+  font-size: 13px;
+}
+
 .admin-users {
   display: grid;
   gap: 10px;
-  max-width: 1040px;
+  max-width: 1200px;
 }
 
 .admin-users header,
 .admin-user-row {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) 120px 140px 140px;
+  grid-template-columns: minmax(180px, 1fr) 60px 70px 70px 70px 100px;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
 }
 
 .admin-users header {
@@ -909,9 +937,23 @@ select {
   background: rgba(250, 245, 234, 0.72);
 }
 
+.admin-user-row.banned {
+  border-color: #c48e8e;
+  background: rgba(250, 234, 234, 0.72);
+}
+
 .admin-user-meta {
   display: grid;
   gap: 3px;
+}
+
+.admin-edit-input {
+  padding: 5px 8px;
+  border: 1px solid #c4b48e;
+  border-radius: 5px;
+  background: #fff;
+  font-size: 13px;
+  width: 100%;
 }
 
 .admin-user-meta small,
@@ -930,6 +972,26 @@ select {
 .admin-toggle input {
   width: 18px;
   height: 18px;
+}
+
+.admin-actions {
+  display: flex;
+  gap: 6px;
+}
+
+button.small {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 5px;
+}
+
+button.danger {
+  color: #a33;
+  border-color: #c48e8e;
+}
+
+button.danger:hover {
+  background: #f5e0e0;
 }
 
 .letter-overlay {

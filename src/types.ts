@@ -8,6 +8,7 @@ export type UserProfile = {
   created_at: string;
   is_admin: boolean;
   beta_enabled: boolean;
+  is_banned: boolean;
 };
 
 export type AuthResponse = {
@@ -20,12 +21,24 @@ export type AdminUser = {
   created_at: string;
   is_admin: boolean;
   beta_enabled: boolean;
+  is_banned: boolean;
   lives_count: number;
 };
 
-export type AdminUserUpdate = {
+export type AdminUserCreate = {
+  username: string;
+  password: string;
   is_admin?: boolean;
   beta_enabled?: boolean;
+  is_banned?: boolean;
+};
+
+export type AdminUserUpdate = {
+  username?: string;
+  password?: string;
+  is_admin?: boolean;
+  beta_enabled?: boolean;
+  is_banned?: boolean;
 };
 
 export type LifeSummary = {

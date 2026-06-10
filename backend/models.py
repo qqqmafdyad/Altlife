@@ -75,6 +75,7 @@ class UserProfile(BaseModel):
     created_at: str
     is_admin: bool = False
     beta_enabled: bool = False
+    is_banned: bool = False
 
 
 class AuthResponse(BaseModel):
@@ -88,12 +89,24 @@ class AdminUser(BaseModel):
     created_at: str
     is_admin: bool = False
     beta_enabled: bool = False
+    is_banned: bool = False
     lives_count: int = 0
 
 
+class AdminUserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_\-]+$")
+    password: str = Field(min_length=8, max_length=128)
+    is_admin: bool = False
+    beta_enabled: bool = False
+    is_banned: bool = False
+
+
 class AdminUserUpdate(BaseModel):
+    username: str | None = Field(default=None, min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_\-]+$")
+    password: str | None = Field(default=None, min_length=8, max_length=128)
     is_admin: bool | None = None
     beta_enabled: bool | None = None
+    is_banned: bool | None = None
 
 
 class ModelTierRequest(BaseModel):

@@ -18,6 +18,7 @@ from . import llm, store
 from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, ModelTier, is_quota_model_tier, normalize_model_tier, visible_model_tiers
 from .models import (
     AdminUser,
+    AdminUserCreate,
     AdminUserUpdate,
     AnnualTurn,
     AuthResponse,
@@ -93,6 +94,7 @@ def user_profile(user: dict) -> UserProfile:
         created_at=user["created_at"],
         is_admin=bool(user.get("is_admin")),
         beta_enabled=bool(user.get("beta_enabled")),
+        is_banned=bool(user.get("is_banned")),
     )
 
 
@@ -142,6 +144,9 @@ def require_user(
     user = store.get_session_user(session_id, now_iso())
     if not user:
         raise HTTPException(status_code=401, detail="Session expired")
+    if bool(user.get("is_banned")):
+        store.delete_session(session_id)
+        raise HTTPException(status_code=403, detail="User is banned")
     return user
 
 
@@ -472,6 +477,8 @@ def login(body: UserLogin, response: Response) -> AuthResponse:
     user = store.get_user_by_username(body.username.strip().lower())
     if not user or not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid username or password")
+    if bool(user.get("is_banned")):
+        raise HTTPException(status_code=403, detail="User is banned")
     session_token = set_session_cookie(response, user["id"])
     return AuthResponse(user=user_profile(user), session_token=session_token)
 
@@ -508,18 +515,73 @@ def admin_users(_: dict = Depends(require_admin)) -> list[AdminUser]:
     return [AdminUser.model_validate(item) for item in store.list_admin_users()]
 
 
+@app.post("/api/admin/users", response_model=AdminUser)
+def create_admin_user(body: AdminUserCreate, _: dict = Depends(require_admin)) -> AdminUser:
+    username = body.username.strip().lower()
+    if store.get_user_by_username(username):
+        raise HTTPException(status_code=409, detail="Username already exists")
+    try:
+        created = store.admin_create_user(
+            {
+                "id": secrets.token_urlsafe(16),
+                "username": username,
+                "password_hash": hash_password(body.password),
+                "is_admin": body.is_admin,
+                "beta_enabled": body.beta_enabled,
+                "is_banned": body.is_banned,
+            }
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="Username already exists") from None
+    if not created:
+        raise HTTPException(status_code=500, detail="User creation failed")
+    return AdminUser.model_validate(created)
+
+
 @app.patch("/api/admin/users/{user_id}", response_model=AdminUser)
 def update_admin_user(user_id: str, body: AdminUserUpdate, admin: dict = Depends(require_admin)) -> AdminUser:
-    updated = None
+    if not store.get_user(user_id):
+        raise HTTPException(status_code=404, detail="User not found")
+    updates: dict[str, object] = {}
+    if body.username is not None:
+        username = body.username.strip().lower()
+        existing = store.get_user_by_username(username)
+        if existing and existing["id"] != user_id:
+            raise HTTPException(status_code=409, detail="Username already exists")
+        updates["username"] = username
+    if body.password is not None:
+        updates["password_hash"] = hash_password(body.password)
     if body.is_admin is not None:
         if user_id == admin["id"] and not body.is_admin:
             raise HTTPException(status_code=400, detail="Cannot remove your own admin access")
-        updated = store.set_user_admin(user_id, body.is_admin)
+        if not body.is_admin and store.admin_count_users(is_admin=True) <= 1 and bool(store.get_user(user_id).get("is_admin")):
+            raise HTTPException(status_code=400, detail="Cannot remove the last admin")
+        updates["is_admin"] = body.is_admin
     if body.beta_enabled is not None:
-        updated = store.set_user_beta(user_id, body.beta_enabled)
+        updates["beta_enabled"] = body.beta_enabled
+    if body.is_banned is not None:
+        if user_id == admin["id"] and body.is_banned:
+            raise HTTPException(status_code=400, detail="Cannot ban yourself")
+        updates["is_banned"] = body.is_banned
+    updated = store.admin_update_user(user_id, updates)
     if not updated:
         raise HTTPException(status_code=404, detail="User not found")
     return AdminUser.model_validate(updated)
+
+
+@app.delete("/api/admin/users/{user_id}")
+def delete_admin_user(user_id: str, admin: dict = Depends(require_admin)) -> dict[str, bool]:
+    target = store.get_user(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user_id == admin["id"]:
+        raise HTTPException(status_code=400, detail="Cannot delete yourself")
+    if bool(target.get("is_admin")) and store.admin_count_users(is_admin=True) <= 1:
+        raise HTTPException(status_code=400, detail="Cannot delete the last admin")
+    deleted = store.admin_delete_user(user_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"ok": True}
 
 
 @app.get("/api/me/model-tier", response_model=ModelTierStatus)
