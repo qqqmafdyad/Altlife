@@ -251,7 +251,7 @@ async def _stream_chat_json(
     diffusing = tier == "diffusion"
     request_options: dict[str, Any] = {}
     if diffusing:
-        request_options["extra_body"] = {"diffusing": True}
+        request_options["extra_body"] = {"diffusing": True, "reasoning_effort": "low"}
     async with _openai_client(tier) as client:
         stream = await client.chat.completions.create(
             model=config.model,
