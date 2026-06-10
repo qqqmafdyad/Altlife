@@ -48,6 +48,8 @@ class LifeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=32)
     birth_year: int = Field(ge=1900, le=2050)
     birth_place: str = Field(min_length=1, max_length=80)
+    gender: Literal["female", "male", "nonbinary", "fluid", "unspecified"] = "unspecified"
+    family_structure: Literal["original", "single_father", "single_mother", "father_stepmother", "mother_stepfather", "two_fathers", "two_mothers", "orphan", "guardians"] = "original"
     family_economy: Literal["poor", "ordinary", "comfortable", "wealthy"]
     family_relationship: Literal["distant", "average", "warm", "tense"]
     personality: list[str] = Field(min_length=1, max_length=4)

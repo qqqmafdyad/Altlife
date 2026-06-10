@@ -49,6 +49,17 @@ def initial_states(profile: LifeCreate) -> tuple[dict[str, int], dict[str, int]]
         "warm": {"family": 18, "mental": 8, "loneliness": -8},
         "tense": {"family": -24, "mental": -8, "risk": 4},
     }[profile.family_relationship]
+    structure_delta = {
+        "original": {},
+        "single_father": {"family": -4, "discipline": 3, "loneliness": 4},
+        "single_mother": {"family": -3, "social": 2, "loneliness": 3},
+        "father_stepmother": {"family": -8, "mental": -2, "risk": 2},
+        "mother_stepfather": {"family": -8, "mental": -2, "risk": 2},
+        "two_fathers": {"family": 4, "social": -2, "freedom": 3},
+        "two_mothers": {"family": 5, "mental": 2, "freedom": 2},
+        "orphan": {"family": -22, "mental": -6, "discipline": 7, "loneliness": 14, "risk": 5},
+        "guardians": {"family": -6, "social": 3, "loneliness": 5},
+    }[profile.family_structure]
     style_delta = {
         "realistic": {},
         "accelerated": {"worldInstability": 8, "education": 4, "risk": 3},
@@ -61,7 +72,7 @@ def initial_states(profile: LifeCreate) -> tuple[dict[str, int], dict[str, int]]
         "hard": {"luck": -10, "deathRisk": 4, "wealth": -8, "risk": 5},
     }[profile.difficulty]
 
-    for delta in [economy_delta, relationship_delta, style_delta, difficulty_delta]:
+    for delta in [economy_delta, relationship_delta, structure_delta, style_delta, difficulty_delta]:
         apply_delta(public, hidden, delta)
 
     for item in profile.talents:

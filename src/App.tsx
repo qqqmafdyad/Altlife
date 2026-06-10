@@ -43,6 +43,8 @@ const defaultProfile: LifeCreate = {
   name: '眠帆',
   birth_year: 2005,
   birth_place: '普通小城市',
+  gender: 'unspecified',
+  family_structure: 'original',
   family_economy: 'ordinary',
   family_relationship: 'average',
   personality: ['稳妥'],
@@ -585,8 +587,10 @@ function CreateLife({ onSubmit, busy, streamStatus, streamBuffer, savedLives, sh
           <label>档案姓名<input value={profile.name} onChange={(event) => set('name', event.target.value)} /></label>
           <label>出生年份<input type="number" value={profile.birth_year} onChange={(event) => set('birth_year', Number(event.target.value))} /></label>
           <label className="wide">出生地<input value={profile.birth_place} onChange={(event) => set('birth_place', event.target.value)} /></label>
-          <Select label="家庭经济状况" value={profile.family_economy} onChange={(value) => set('family_economy', value as LifeCreate['family_economy'])} options={[['poor', '贫困'], ['ordinary', '普通'], ['comfortable', '富裕'], ['wealthy', '非常富裕']]} />
-          <Select label="家庭关系" value={profile.family_relationship} onChange={(value) => set('family_relationship', value as LifeCreate['family_relationship'])} options={[['distant', '疏远'], ['average', '一般'], ['warm', '和谐'], ['tense', '紧张']]} />
+          <Select label="性别" value={profile.gender} onChange={(value) => set('gender', value as LifeCreate['gender'])} options={[["unspecified", "不预设"], ["female", "女性"], ["male", "男性"], ["nonbinary", "非二元"], ["fluid", "流动"]]} />
+          <Select label="父母/家庭结构" value={profile.family_structure} onChange={(value) => set('family_structure', value as LifeCreate['family_structure'])} options={[["original", "原生家庭"], ["single_father", "单父"], ["single_mother", "单母"], ["father_stepmother", "父亲 + 继母"], ["mother_stepfather", "母亲 + 继父"], ["two_fathers", "双父"], ["two_mothers", "双母"], ["orphan", "孤儿"], ["guardians", "监护人家庭"]]} />
+          <Select label="家庭经济状况" value={profile.family_economy} onChange={(value) => set('family_economy', value as LifeCreate['family_economy'])} options={[["poor", "贫困"], ["ordinary", "普通"], ["comfortable", "富裕"], ["wealthy", "非常富裕"]]} />
+          <Select label="家庭关系" value={profile.family_relationship} onChange={(value) => set('family_relationship', value as LifeCreate['family_relationship'])} options={[["distant", "疏远"], ["average", "一般"], ["warm", "和谐"], ["tense", "紧张"]]} />
           <ChipGroup title="初始性格" values={chips.personality} selected={profile.personality} onToggle={(value) => toggle('personality', value)} />
           <ChipGroup title="天赋" values={chips.talents} selected={profile.talents} onToggle={(value) => toggle('talents', value)} />
           <ChipGroup title="弱点" values={chips.weaknesses} selected={profile.weaknesses} onToggle={(value) => toggle('weaknesses', value)} />

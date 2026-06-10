@@ -59,6 +59,8 @@ export type LifeCreate = {
   name: string;
   birth_year: number;
   birth_place: string;
+  gender: 'female' | 'male' | 'nonbinary' | 'fluid' | 'unspecified';
+  family_structure: 'original' | 'single_father' | 'single_mother' | 'father_stepmother' | 'mother_stepfather' | 'two_fathers' | 'two_mothers' | 'orphan' | 'guardians';
   family_economy: 'poor' | 'ordinary' | 'comfortable' | 'wealthy';
   family_relationship: 'distant' | 'average' | 'warm' | 'tense';
   personality: string[];
