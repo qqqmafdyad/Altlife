@@ -637,6 +637,11 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
   const [showStats, setShowStats] = useState(false);
   const sortedStats = useMemo(() => Object.entries(turn.public_state), [turn.public_state]);
 
+  useEffect(() => {
+    setCustomText('');
+    setPreview(null);
+  }, [turn.id]);
+
   async function parse() {
     if (!customText.trim()) return;
     setCustomBusy(true);
