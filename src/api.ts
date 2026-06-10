@@ -1,4 +1,4 @@
-import type { AdminUser, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, TimelineResponse } from './types';
+import type { AdminUser, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -183,9 +183,17 @@ export function commitCustomChoiceStream(lifeId: string, choice: Choice, handler
   }, handlers);
 }
 
+export function renameLife(lifeId: string, newName: string) {
+  return request<RenameResult>(`/api/lives/${lifeId}/rename`, {
+    method: 'POST',
+    body: JSON.stringify({ new_name: newName })
+  });
+}
+
 export function getTimeline(lifeId: string) {
   return request<TimelineResponse>(`/api/lives/${lifeId}/timeline`);
 }
+
 
 export function getReport(lifeId: string) {
   return request<LifeReport>(`/api/lives/${lifeId}/report`);

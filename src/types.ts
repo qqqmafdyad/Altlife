@@ -101,6 +101,11 @@ export type CollapsedBranch = {
   brief_report: string;
 };
 
+export type RenameOpportunity = {
+  reason: string;
+  trigger: 'bad_name' | 'identity' | 'custom';
+};
+
 export type AnnualTurn = {
   id: string;
   life_id: string;
@@ -112,6 +117,7 @@ export type AnnualTurn = {
   local_change: LocalChange;
   personal_event: string;
   year_journal?: string | null;
+  rename_opportunity?: RenameOpportunity | null;
   choices: Choice[];
   selected_choice?: Choice | null;
   applied_effect: Record<string, number>;
@@ -127,6 +133,7 @@ export type Life = {
   is_alive: boolean;
   public_state: PublicState;
   hidden_state: HiddenState;
+  rename_count: number;
   death_year?: number | null;
   death_cause?: string | null;
   epitaph?: string | null;
@@ -167,6 +174,13 @@ export type CustomChoicePreview = {
   accepted: boolean;
   reason: string;
   choice: Choice | null;
+  rename_opportunity?: RenameOpportunity | null;
+};
+
+export type RenameResult = {
+  approved: boolean;
+  reason: string;
+  snapshot: LifeSnapshot;
 };
 
 export type TimelineResponse = {

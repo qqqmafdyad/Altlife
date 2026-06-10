@@ -1,7 +1,7 @@
-import { ReactNode, useEffect, useMemo, useState } from 'react';
-import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
-import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, updateAdminUser } from './api';
-import type { AdminUser, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
+import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
+import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
+import { commitCustomChoiceStream, createLifeShare, createLifeStream, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, updateAdminUser } from './api';
+import type { AdminUser, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -378,6 +378,17 @@ function App() {
     }
   }
 
+  async function onRename(newName: string) {
+    if (!snapshot) return null;
+    const result = await guarded(() => renameLife(snapshot.life.id, newName));
+    if (result) {
+      absorbSnapshot(result.snapshot);
+      setTimeline(null);
+      await refreshModelTier();
+    }
+    return result ?? null;
+  }
+
   async function openTimeline() {
     if (!snapshot) return;
     const result = await guarded(() => getTimeline(snapshot.life.id));
@@ -481,11 +492,14 @@ function App() {
         {!authLoading && !user && <AuthPanel busy={busy} onSubmit={onAuth} />}
         {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} savedLives={savedLives} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={copyShareLink} />}
         {user && view === 'year' && snapshot?.current_turn && (
-          <AnnualChoice turn={snapshot.current_turn} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} onChoice={onChoice} onParseCustom={async (text) => {
+          <AnnualChoice turn={snapshot.current_turn} life={snapshot.life} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} onChoice={onChoice} onParseCustom={async (text) => {
             const preview = await parseCustomChoice(snapshot.life.id, text);
+            if (preview.rename_opportunity) {
+              absorbSnapshot({ ...snapshot, current_turn: { ...snapshot.current_turn!, rename_opportunity: preview.rename_opportunity } });
+            }
             await refreshModelTier();
             return preview;
-          }} onCustomCommit={onCustomCommit} onTimeline={openTimeline} />
+          }} onCustomCommit={onCustomCommit} onRename={onRename} onTimeline={openTimeline} />
         )}
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
@@ -630,16 +644,19 @@ function ChipGroup({ title, values, selected, onToggle }: { title: string; value
   return <div className="chip-group wide"><span>{title}</span><div>{values.map((value) => <button type="button" className={selected.includes(value) ? 'chip selected' : 'chip'} key={value} onClick={() => onToggle(value)}>{value}</button>)}</div></div>;
 }
 
-function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onParseCustom, onCustomCommit, onTimeline }: { turn: AnnualTurn; busy: boolean; streamStatus: string; streamBuffer: string; onChoice: (choice: Choice) => void; onParseCustom: (text: string) => Promise<CustomChoicePreview>; onCustomCommit: (choice: Choice) => void; onTimeline: () => void }) {
+function AnnualChoice({ turn, life, busy, streamStatus, streamBuffer, onChoice, onParseCustom, onCustomCommit, onRename, onTimeline }: { turn: AnnualTurn; life: Life; busy: boolean; streamStatus: string; streamBuffer: string; onChoice: (choice: Choice) => void; onParseCustom: (text: string) => Promise<CustomChoicePreview>; onCustomCommit: (choice: Choice) => void; onRename: (newName: string) => Promise<RenameResult | null>; onTimeline: () => void }) {
   const [customText, setCustomText] = useState('');
   const [preview, setPreview] = useState<CustomChoicePreview | null>(null);
   const [customBusy, setCustomBusy] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const sortedStats = useMemo(() => Object.entries(turn.public_state), [turn.public_state]);
+  const renameDisabled = busy || life.rename_count >= 3;
 
   useEffect(() => {
     setCustomText('');
     setPreview(null);
+    setRenameOpen(false);
   }, [turn.id]);
 
   async function parse() {
@@ -666,6 +683,12 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
         <article className="local-change"><h3>{turn.local_change.title}</h3><p>{turn.local_change.description}</p></article>
         {turn.premonition && <div className="premonition"><HeartPulse size={18} />{turn.premonition}</div>}
         <p className="personal-event">{turn.personal_event}</p>
+        {turn.rename_opportunity && (
+          <article className={renameDisabled ? 'rename-prompt locked' : 'rename-prompt'}>
+            <div><PenLine size={18} /><p>{turn.rename_opportunity.reason}</p></div>
+            <button type="button" disabled={renameDisabled} onClick={() => setRenameOpen(true)}>{life.rename_count >= 3 ? '改名次数已用完' : '改名'}</button>
+          </article>
+        )}
         <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="year" />
         <h2>你的选择</h2>
         <div className="choices-grid">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled={busy} onChoose={() => onChoice(choice)} />)}</div>
@@ -676,6 +699,7 @@ function AnnualChoice({ turn, busy, streamStatus, streamBuffer, onChoice, onPars
         </div>
         {preview && <div className="preview"><strong>{preview.accepted ? '可执行' : '不可执行'}</strong><p>{preview.reason}</p>{preview.choice && <ChoiceCard choice={preview.choice} disabled={busy} onChoose={() => onCustomCommit(preview.choice!)} />}</div>}
         {showStats && <StatsSheet stats={sortedStats} onClose={() => setShowStats(false)} />}
+        {renameOpen && <RenameModal currentName={life.profile.name} age={life.age} onSubmit={onRename} onClose={() => setRenameOpen(false)} />}
       </section>
     </div>
   );
@@ -770,6 +794,42 @@ function TimelineRow({ turn }: { turn: AnnualTurn | PublicAnnualTurn }) {
       </div>
       {journalOpen && turn.year_journal && <JournalModal year={turn.year} age={turn.age} text={turn.year_journal} onClose={() => setJournalOpen(false)} />}
     </article>
+  );
+}
+
+function RenameModal({ currentName, age, onSubmit, onClose }: { currentName: string; age: number; onSubmit: (newName: string) => Promise<RenameResult | null>; onClose: () => void }) {
+  const [newName, setNewName] = useState(currentName);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<RenameResult | null>(null);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!newName.trim()) return;
+    setBusy(true);
+    try {
+      setResult(await onSubmit(newName.trim()));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="letter-overlay" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title">
+      <button className="letter-scrim" aria-label="关闭改名" onClick={onClose} />
+      <section className="future-letter-modal rename-modal">
+        <header>
+          <span>{age >= 18 ? 'SELF RENAMING' : 'GUARDIAN APPROVAL'}</span>
+          <button aria-label="关闭改名" onClick={onClose}><X size={18} /></button>
+        </header>
+        <div className="rename-modal-mark"><PenLine size={30} /></div>
+        <h2 id="rename-modal-title">改名</h2>
+        <form onSubmit={submit}>
+          <label>新的名字<input value={newName} onChange={(event) => setNewName(event.target.value)} minLength={1} maxLength={32} autoFocus /></label>
+          <button className="primary" disabled={busy || !newName.trim()}>{busy ? '等待回应' : age >= 18 ? '确认改名' : '提交给父母/监护人'}</button>
+        </form>
+        {result && <article className={result.approved ? 'rename-result approved' : 'rename-result rejected'}><strong>{result.approved ? '已批准' : '被拒绝'}</strong><p>{result.reason}</p></article>}
+      </section>
+    </div>
   );
 }
 

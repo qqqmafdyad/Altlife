@@ -39,6 +39,8 @@ from .models import (
     PublicLife,
     PublicLifeSnapshot,
     PublicTimelineResponse,
+    RenameRequest,
+    RenameResult,
     SealedFutureLetterNotice,
     TimelineResponse,
     UserLogin,
@@ -274,6 +276,13 @@ def snapshot_with_letters(
     )
 
 
+def latest_turn_or_404(life_id: str) -> AnnualTurn:
+    latest = store.latest_turn(life_id)
+    if not latest:
+        raise HTTPException(status_code=404, detail="Current turn not found")
+    return AnnualTurn.model_validate(latest)
+
+
 async def maybe_create_future_letter(
     life: Life,
     completed_turn: AnnualTurn,
@@ -391,12 +400,11 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
     life = load_life_for_user(life_id, user)
     if not life.is_alive:
         raise HTTPException(status_code=409, detail="Life already ended")
-    latest_data = store.latest_turn(life_id)
-    if not latest_data:
-        raise HTTPException(status_code=404, detail="Current turn not found")
-    turn = AnnualTurn.model_validate(latest_data)
+    turn = latest_turn_or_404(life_id)
     custom = Choice.model_validate(body.choice.model_dump() | {"id": "CUSTOM"})
     turn.choices.append(custom)
+    if body.choice.requires and any(word in body.choice.requires for word in ["改名", "名字", "姓名", "外号", "霸凌"]):
+        turn.rename_opportunity = llm.detect_rename_opportunity(body.choice.requires, "custom")
     model_tier = consume_model_tier(user)
     life, completed_turn = await advance_life(life, turn, custom, model_tier)
     store.save_turn(completed_turn.model_dump())
@@ -410,6 +418,36 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
         store.save_report(life_id, report.model_dump())
     store.save_life(life.model_dump())
     return snapshot_with_letters(life, next_turn, new_letter_notice)
+
+
+async def rename_life_snapshot(life_id: str, body: RenameRequest, user: dict) -> RenameResult:
+    life = load_life_for_user(life_id, user)
+    if not life.is_alive:
+        raise HTTPException(status_code=409, detail="Life already ended")
+    if life.rename_count >= 3:
+        current_turn = latest_turn_or_404(life_id)
+        return RenameResult(
+            approved=False,
+            reason="你已经完成了三次改名，这一年还能触发事件，但不能再继续改名了。",
+            snapshot=snapshot_with_letters(life, current_turn),
+        )
+    turn = latest_turn_or_404(life_id)
+    opportunity = turn.rename_opportunity
+    if not opportunity:
+        opportunity = llm.detect_rename_opportunity(body.new_name, "bad_name")
+    if not opportunity:
+        raise HTTPException(status_code=400, detail="Current turn does not allow renaming")
+    model_tier = consume_model_tier(user)
+    approval = await llm.approve_rename(life, body.new_name, opportunity, model_tier)
+    if approval.get("approved"):
+        life.profile = life.profile.model_copy(update={"name": body.new_name})
+        life.rename_count += 1
+        store.save_life(life.model_dump())
+    else:
+        store.save_life(life.model_dump())
+    current_turn = latest_turn_or_404(life_id)
+    snapshot = snapshot_with_letters(life, current_turn)
+    return RenameResult(approved=bool(approval.get("approved")), reason=str(approval.get("reason") or "这次改名没有通过。"), snapshot=snapshot)
 
 
 @app.post("/api/auth/register", response_model=AuthResponse)
@@ -574,7 +612,17 @@ async def custom_choice(life_id: str, body: CustomChoiceRequest, user: dict = De
     life = load_life_for_user(life_id, user)
     model_tier = consume_model_tier(user)
     result = await llm.parse_custom_choice(life, body.text, model_tier=model_tier)
-    return CustomChoicePreview.model_validate(result)
+    preview = CustomChoicePreview.model_validate(result)
+    if preview.rename_opportunity:
+        turn = latest_turn_or_404(life_id)
+        turn.rename_opportunity = preview.rename_opportunity
+        store.save_turn(turn.model_dump())
+    return preview
+
+
+@app.post("/api/lives/{life_id}/rename", response_model=RenameResult)
+async def rename_life(life_id: str, body: RenameRequest, user: dict = Depends(require_user)) -> RenameResult:
+    return await rename_life_snapshot(life_id, body, user)
 
 
 @app.post("/api/lives/{life_id}/custom-choice/commit", response_model=LifeSnapshot)

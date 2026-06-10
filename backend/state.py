@@ -119,6 +119,7 @@ async def generate_turn(life: Life, history: list[dict[str, Any]], model_tier: M
         local_change=generated["local_change"],
         personal_event=generated["personal_event"],
         year_journal=generated.get("year_journal"),
+        rename_opportunity=llm.detect_rename_opportunity(generated["personal_event"]),
         choices=generated["choices"],
         premonition=death_premonition(life, public, hidden),
     )

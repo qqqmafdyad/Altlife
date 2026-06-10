@@ -541,7 +541,8 @@ select {
 .report-preview,
 .generation-stream,
 .selected-choice,
-.journal-entry {
+.journal-entry,
+.rename-prompt {
   border: 1px solid #d4c6a9;
   background: rgba(250, 245, 234, 0.72);
   border-radius: 7px;
@@ -576,7 +577,8 @@ select {
 .local-change,
 .personal-event,
 .premonition,
-.journal-entry {
+.journal-entry,
+.rename-prompt {
   margin-top: 14px;
 }
 
@@ -603,6 +605,36 @@ select {
   font-family: Georgia, "Times New Roman", serif;
   font-size: 16px;
   line-height: 1.65;
+}
+
+.rename-prompt {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  background: #f1e5cb;
+  border-color: #c2a86f;
+}
+
+.rename-prompt > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: #5c4b2d;
+}
+
+.rename-prompt p {
+  margin: 0;
+  color: #5c4b2d;
+}
+
+.rename-prompt button {
+  flex: 0 0 auto;
+}
+
+.rename-prompt.locked {
+  opacity: 0.68;
 }
 
 .premonition {
@@ -1030,6 +1062,61 @@ select {
   gap: 8px;
 }
 
+.rename-modal {
+  max-width: 500px;
+}
+
+.rename-modal-mark {
+  width: 70px;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  margin: 2px auto 18px;
+  border: 1px solid #d8bd79;
+  border-radius: 8px;
+  background: rgba(216, 189, 121, 0.13);
+  color: #d8bd79;
+}
+
+.rename-modal form {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.rename-modal label {
+  color: #d8cfbc;
+}
+
+.rename-modal input {
+  margin-top: 7px;
+  background: rgba(255, 248, 232, 0.08);
+  border-color: rgba(255, 248, 232, 0.28);
+  color: #fff8e8;
+}
+
+.rename-result {
+  margin-top: 16px;
+  padding: 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 248, 232, 0.16);
+  background: rgba(255, 248, 232, 0.06);
+}
+
+.rename-result strong {
+  color: #d8bd79;
+}
+
+.rename-result p {
+  margin: 7px 0 0;
+  color: #d8cfbc;
+  line-height: 1.6;
+}
+
+.rename-result.rejected {
+  border-color: rgba(190, 92, 78, 0.46);
+}
+
 .delivered-letter-meta {
   display: inline-flex;
   align-items: center;
@@ -1227,6 +1314,13 @@ select {
   }
   .custom-box {
     grid-template-columns: 1fr;
+  }
+  .rename-prompt {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .rename-prompt button {
+    width: 100%;
   }
   .timeline-row {
     grid-template-columns: 70px 1fr;

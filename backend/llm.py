@@ -5,7 +5,7 @@ import random
 from typing import Any, Callable
 
 from .model_config import ModelTier, get_model_config
-from .models import Choice, Life, LocalChange, NewsItem
+from .models import Choice, Life, LocalChange, NewsItem, RenameOpportunity
 
 NEWS_POOL = {
     "technology": ["新型自动化工具进入民用市场", "远程协作平台改变了学习和工作", "廉价智能设备开始普及"],
@@ -92,6 +92,13 @@ DEATH_SUMMARY_SCHEMA_HINT = {
     "death_cause": "一到两句中文死亡原因，必须基于最终年份、身体状态、风险和已选择事件",
     "epitaph": "一句短中文墓志铭或人生语录，不超过24个字",
 }
+
+RENAME_APPROVAL_SCHEMA_HINT = {
+    "approved": True,
+    "reason": "父母或监护人批准/拒绝这次改名的一句中文理由",
+}
+
+NAME_EVENT_KEYWORDS = ("名字", "姓名", "改名", "外号", "绰号", "起名", "被笑", "嘲笑", "霸凌", "难听", "怪名")
 
 
 def _seed(life: Life, salt: str) -> random.Random:
@@ -274,6 +281,48 @@ def _system_prompt() -> str:
 所有数值 effect 必须小而具体，通常在 -8 到 +8 之间；risk_level 是 0 到 100。
 选择必须有真实代价，不允许全是正收益。不要让角色无预兆随机死亡。
 """.strip()
+
+
+def detect_rename_opportunity(text: str, trigger: str = "bad_name") -> RenameOpportunity | None:
+    if any(keyword in text for keyword in NAME_EVENT_KEYWORDS):
+        return RenameOpportunity(reason="这一年的事件让名字成为压力来源，你可以尝试申请改名。", trigger=trigger)  # type: ignore[arg-type]
+    return None
+
+
+async def approve_rename(life: Life, new_name: str, opportunity: RenameOpportunity, model_tier: ModelTier) -> dict[str, Any]:
+    if life.age >= 18:
+        return {"approved": True, "reason": "你已经成年，可以自己决定如何命名自己。"}
+    if get_model_config(model_tier).configured:
+        try:
+            payload = {
+                "life": life.model_dump(),
+                "new_name": new_name,
+                "rename_opportunity": opportunity.model_dump(),
+                "required_schema": RENAME_APPROVAL_SCHEMA_HINT,
+                "rules": [
+                    "Decide as the character's parents or guardians before age 18.",
+                    "Approve if the new name is plausible, respectful, and helps reduce harm from the name-related event.",
+                    "Reject names that are insulting, impossible in the family context, overly impulsive, or unsafe for a minor.",
+                    "Use Chinese text.",
+                ],
+            }
+            result = await _stream_chat_json(
+                model_tier,
+                [
+                    {"role": "system", "content": _system_prompt()},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ],
+                max_tokens=500,
+            )
+            return {
+                "approved": bool(result.get("approved")),
+                "reason": str(result.get("reason") or "家人暂时无法接受这个改名方案。")[:160],
+            }
+        except Exception:
+            pass
+    if any(word in new_name for word in ["死", "恨", "仇", "坏", "滚"]):
+        return {"approved": False, "reason": "家人觉得这个名字带着太强的伤害意味，暂时没有同意。"}
+    return {"approved": True, "reason": "家人看见这次名字带来的压力，同意给你一个重新命名自己的机会。"}
 
 
 async def generate_year(life: Life, history: list[dict[str, Any]], model_tier: ModelTier, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
@@ -462,15 +511,15 @@ async def parse_custom_choice(life: Life, text: str, model_tier: ModelTier) -> d
                 max_tokens=1200,
             )
             if not result.get("accepted"):
-                return {"accepted": False, "reason": result.get("reason", "这个选择暂时不可执行。"), "choice": None}
+                return {"accepted": False, "reason": result.get("reason", "这个选择暂时不可执行。"), "choice": None, "rename_opportunity": detect_rename_opportunity(text, "custom")}
             choice = Choice.model_validate(result["choice"])
-            return {"accepted": True, "reason": result.get("reason", "这个选择与当前阶段基本相容。"), "choice": choice.model_dump()}
+            return {"accepted": True, "reason": result.get("reason", "这个选择与当前阶段基本相容。"), "choice": choice.model_dump(), "rename_opportunity": detect_rename_opportunity(text, "custom")}
         except Exception:
             pass
 
     lowered = text.lower()
     if life.age < 12 and any(word in lowered for word in ["创业", "结婚", "买房", "工作"]):
-        return {"accepted": False, "reason": "这个选择不符合当前年龄能掌握的资源。", "choice": None}
+        return {"accepted": False, "reason": "这个选择不符合当前年龄能掌握的资源。", "choice": None, "rename_opportunity": detect_rename_opportunity(text, "custom")}
     risk = 45
     effect = {"freedom": 3, "creativity": 2, "risk": 3, "mental": -1}
     category = "self"
@@ -493,4 +542,4 @@ async def parse_custom_choice(life: Life, text: str, model_tier: ModelTier) -> d
         risk_level=risk,
         requires="由自定义选择解析生成",
     )
-    return {"accepted": True, "reason": "这个选择与当前阶段基本相容。", "choice": choice.model_dump()}
+    return {"accepted": True, "reason": "这个选择与当前阶段基本相容。", "choice": choice.model_dump(), "rename_opportunity": detect_rename_opportunity(text, "custom")}

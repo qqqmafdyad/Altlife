@@ -158,6 +158,11 @@ class CollapsedBranch(BaseModel):
     brief_report: str
 
 
+class RenameOpportunity(BaseModel):
+    reason: str = Field(min_length=1, max_length=180)
+    trigger: Literal["bad_name", "identity", "custom"] = "bad_name"
+
+
 class AnnualTurn(BaseModel):
     id: str
     life_id: str
@@ -169,6 +174,7 @@ class AnnualTurn(BaseModel):
     local_change: LocalChange
     personal_event: str
     year_journal: str | None = None
+    rename_opportunity: RenameOpportunity | None = None
     choices: list[Choice]
     selected_choice: Choice | None = None
     applied_effect: dict[str, int] = Field(default_factory=dict)
@@ -184,6 +190,7 @@ class Life(BaseModel):
     is_alive: bool
     public_state: dict[str, int]
     hidden_state: dict[str, int]
+    rename_count: int = 0
     death_year: int | None = None
     death_cause: str | None = None
     epitaph: str | None = None
@@ -243,6 +250,7 @@ class PublicAnnualTurn(BaseModel):
     local_change: LocalChange
     personal_event: str
     year_journal: str | None = None
+    rename_opportunity: RenameOpportunity | None = None
     choices: list[Choice]
     selected_choice: Choice | None = None
     applied_effect: dict[str, int] = Field(default_factory=dict)
@@ -257,6 +265,7 @@ class PublicLife(BaseModel):
     age: int
     is_alive: bool
     public_state: dict[str, int]
+    rename_count: int = 0
     death_year: int | None = None
     death_cause: str | None = None
     epitaph: str | None = None
@@ -285,10 +294,21 @@ class CustomChoicePreview(BaseModel):
     accepted: bool
     reason: str
     choice: Choice | None = None
+    rename_opportunity: RenameOpportunity | None = None
 
 
 class CustomChoiceCommit(BaseModel):
     choice: Choice
+
+
+class RenameRequest(BaseModel):
+    new_name: str = Field(min_length=1, max_length=32)
+
+
+class RenameResult(BaseModel):
+    approved: bool
+    reason: str
+    snapshot: LifeSnapshot
 
 
 class TimelineResponse(BaseModel):
