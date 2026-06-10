@@ -779,6 +779,40 @@ select {
   overflow: hidden;
 }
 
+.generation-stream.diffusing {
+  border-color: #93836c;
+  background: linear-gradient(135deg, #f7eddc 0%, #e7f1ee 48%, #f3e7d4 100%);
+}
+
+.generation-stream.diffusing .growing-card {
+  animation: diffusion-focus 520ms ease-out;
+}
+
+.diffusion-meter {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 0.7fr;
+  gap: 6px;
+  margin: -6px 0 14px;
+}
+
+.diffusion-meter span {
+  height: 4px;
+  border-radius: 999px;
+  background: #2e6f87;
+  opacity: 0.45;
+  animation: diffusion-pulse 960ms ease-in-out infinite;
+}
+
+.diffusion-meter span:nth-child(2) {
+  background: #20242a;
+  animation-delay: 140ms;
+}
+
+.diffusion-meter span:nth-child(3) {
+  background: #a96f38;
+  animation-delay: 280ms;
+}
+
 .generation-head {
   display: flex;
   justify-content: space-between;
@@ -825,6 +859,28 @@ select {
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes diffusion-pulse {
+  0%, 100% {
+    opacity: 0.32;
+    transform: scaleX(0.82);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes diffusion-focus {
+  from {
+    filter: blur(2px);
+    opacity: 0.55;
+  }
+  to {
+    filter: blur(0);
+    opacity: 1;
   }
 }
 

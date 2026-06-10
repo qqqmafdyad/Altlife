@@ -374,9 +374,12 @@ async def stream_snapshot(producer) -> AsyncIterator[str]:
     def on_chunk(text: str) -> None:
         queue.put_nowait(("chunk", text))
 
+    def on_diffusion(text: str) -> None:
+        queue.put_nowait(("diffusion", text))
+
     async def run() -> None:
         try:
-            result = await producer(on_chunk)
+            result = await producer(on_chunk, on_diffusion)
             await queue.put(("final", result.model_dump()))
         except Exception as exc:
             await queue.put(("error", str(exc)))
@@ -400,16 +403,16 @@ def streaming_response(producer) -> StreamingResponse:
     return StreamingResponse(stream_snapshot(producer), media_type="application/x-ndjson")
 
 
-async def create_snapshot(profile: LifeCreate, user: dict, on_chunk=None) -> LifeSnapshot:
+async def create_snapshot(profile: LifeCreate, user: dict, on_chunk=None, on_diffusion=None) -> LifeSnapshot:
     life = create_life(profile)
     model_tier = consume_model_tier(user)
-    turn = await generate_turn(life, [], model_tier=model_tier, on_chunk=on_chunk)
+    turn = await generate_turn(life, [], model_tier=model_tier, on_chunk=on_chunk, on_diffusion=on_diffusion)
     store.save_life(life.model_dump(), user_id=user["id"])
     store.save_turn(turn.model_dump())
     return snapshot_with_letters(life, turn)
 
 
-async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, on_chunk=None) -> LifeSnapshot:
+async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, on_chunk=None, on_diffusion=None) -> LifeSnapshot:
     life = load_life_for_user(life_id, user)
     if not life.is_alive:
         raise HTTPException(status_code=409, detail="Life already ended")
@@ -425,7 +428,13 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, o
     store.save_turn(completed_turn.model_dump())
     new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
     if life.is_alive:
-        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=model_tier, on_chunk=on_chunk)
+        next_turn = await generate_turn(
+            life,
+            [item.model_dump() for item in load_turns(life_id)],
+            model_tier=model_tier,
+            on_chunk=on_chunk,
+            on_diffusion=on_diffusion,
+        )
         store.save_turn(next_turn.model_dump())
     else:
         next_turn = completed_turn
@@ -435,7 +444,7 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, o
     return snapshot_with_letters(life, next_turn, new_letter_notice)
 
 
-async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, user: dict, on_chunk=None) -> LifeSnapshot:
+async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, user: dict, on_chunk=None, on_diffusion=None) -> LifeSnapshot:
     life = load_life_for_user(life_id, user)
     if not life.is_alive:
         raise HTTPException(status_code=409, detail="Life already ended")
@@ -449,7 +458,13 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
     store.save_turn(completed_turn.model_dump())
     new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
     if life.is_alive:
-        next_turn = await generate_turn(life, [item.model_dump() for item in load_turns(life_id)], model_tier=model_tier, on_chunk=on_chunk)
+        next_turn = await generate_turn(
+            life,
+            [item.model_dump() for item in load_turns(life_id)],
+            model_tier=model_tier,
+            on_chunk=on_chunk,
+            on_diffusion=on_diffusion,
+        )
         store.save_turn(next_turn.model_dump())
     else:
         next_turn = completed_turn
@@ -760,7 +775,7 @@ async def create(profile: LifeCreate, user: dict = Depends(require_user)) -> Lif
 
 @app.post("/api/lives/stream")
 async def create_stream(profile: LifeCreate, user: dict = Depends(require_user)) -> StreamingResponse:
-    return streaming_response(lambda on_chunk: create_snapshot(profile, user, on_chunk=on_chunk))
+    return streaming_response(lambda on_chunk, on_diffusion: create_snapshot(profile, user, on_chunk=on_chunk, on_diffusion=on_diffusion))
 
 
 @app.get("/api/lives/{life_id}", response_model=LifeSnapshot)
@@ -777,7 +792,7 @@ async def submit_choice(life_id: str, body: ChoiceSubmit, user: dict = Depends(r
 
 @app.post("/api/lives/{life_id}/choices/stream")
 async def submit_choice_stream(life_id: str, body: ChoiceSubmit, user: dict = Depends(require_user)) -> StreamingResponse:
-    return streaming_response(lambda on_chunk: submit_choice_snapshot(life_id, body, user, on_chunk=on_chunk))
+    return streaming_response(lambda on_chunk, on_diffusion: submit_choice_snapshot(life_id, body, user, on_chunk=on_chunk, on_diffusion=on_diffusion))
 
 
 @app.post("/api/lives/{life_id}/custom-choice", response_model=CustomChoicePreview)
@@ -805,7 +820,7 @@ async def commit_custom_choice(life_id: str, body: CustomChoiceCommit, user: dic
 
 @app.post("/api/lives/{life_id}/custom-choice/commit/stream")
 async def commit_custom_choice_stream(life_id: str, body: CustomChoiceCommit, user: dict = Depends(require_user)) -> StreamingResponse:
-    return streaming_response(lambda on_chunk: commit_custom_choice_snapshot(life_id, body, user, on_chunk=on_chunk))
+    return streaming_response(lambda on_chunk, on_diffusion: commit_custom_choice_snapshot(life_id, body, user, on_chunk=on_chunk, on_diffusion=on_diffusion))
 
 
 @app.get("/api/lives/{life_id}/timeline", response_model=TimelineResponse)

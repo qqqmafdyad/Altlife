@@ -14,6 +14,8 @@ DEFAULT_MODEL_TIER: ModelTier = "mid"
 HIGH_TIER_DAILY_LIMIT = 20
 DEFAULT_BASE_URL = "https://rinkoai.com/v1"
 DEFAULT_MODEL = "gpt-5.5"
+DIFFUSION_BASE_URL = "https://api.inceptionlabs.ai/v1"
+DIFFUSION_MODEL = "mercury-2"
 
 
 def load_local_env() -> None:
@@ -69,6 +71,9 @@ def get_model_config(tier: ModelTier) -> ModelTierConfig:
         base_url = base_url or os.getenv("OPENAI_BASE_URL")
         model = model or os.getenv("OPENAI_MODEL")
 
+    if tier == "diffusion":
+        api_key = api_key or os.getenv("INCEPTION_API_KEY")
+
     try:
         from . import store
 
@@ -82,9 +87,12 @@ def get_model_config(tier: ModelTier) -> ModelTierConfig:
         base_url = override.get("base_url") or base_url
         model = override.get("model") or model
 
+    default_base = DIFFUSION_BASE_URL if tier == "diffusion" else DEFAULT_BASE_URL
+    default_model = DIFFUSION_MODEL if tier == "diffusion" else DEFAULT_MODEL
+
     return ModelTierConfig(
         tier=tier,
         api_key=api_key,
-        base_url=base_url or DEFAULT_BASE_URL,
-        model=model or DEFAULT_MODEL,
+        base_url=base_url or default_base,
+        model=model or default_model,
     )

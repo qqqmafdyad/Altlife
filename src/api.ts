@@ -3,11 +3,13 @@ import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelCon
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
   onChunk?: (chunk: string) => void;
+  onDiffusion?: (content: string) => void;
 };
 
 type StreamEvent<T> =
   | { type: 'status'; payload: string }
   | { type: 'chunk'; payload: string }
+  | { type: 'diffusion'; payload: string }
   | { type: 'final'; payload: T }
   | { type: 'error'; payload: string };
 
@@ -65,6 +67,7 @@ async function streamRequest<T>(path: string, init: RequestInit, handlers: Strea
     const event = JSON.parse(line) as StreamEvent<T>;
     if (event.type === 'status') handlers.onStatus?.(event.payload);
     if (event.type === 'chunk') handlers.onChunk?.(event.payload);
+    if (event.type === 'diffusion') handlers.onDiffusion?.(event.payload);
     if (event.type === 'final') finalPayload = event.payload;
     if (event.type === 'error') throw new Error(event.payload);
   }

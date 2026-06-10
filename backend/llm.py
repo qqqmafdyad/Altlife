@@ -240,8 +240,18 @@ def _openai_client(tier: ModelTier):
     )
 
 
-async def _stream_chat_json(tier: ModelTier, messages: list[dict[str, str]], max_tokens: int, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
+async def _stream_chat_json(
+    tier: ModelTier,
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    on_chunk: Callable[[str], None] | None = None,
+    on_diffusion: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     config = get_model_config(tier)
+    diffusing = tier == "diffusion"
+    request_options: dict[str, Any] = {}
+    if diffusing:
+        request_options["extra_body"] = {"diffusing": True}
     async with _openai_client(tier) as client:
         stream = await client.chat.completions.create(
             model=config.model,
@@ -250,15 +260,23 @@ async def _stream_chat_json(tier: ModelTier, messages: list[dict[str, str]], max
             temperature=0.8,
             stream=True,
             response_format={"type": "json_object"},
+            **request_options,
         )
         chunks: list[str] = []
+        latest_content = ""
         async for event in stream:
             delta = event.choices[0].delta.content
-            if delta:
+            if not delta:
+                continue
+            if diffusing:
+                latest_content = delta
+                if on_diffusion:
+                    on_diffusion(delta)
+            else:
                 chunks.append(delta)
                 if on_chunk:
                     on_chunk(delta)
-    return json.loads("".join(chunks))
+    return json.loads(latest_content if diffusing else "".join(chunks))
 
 
 def retry_tiers(model_tier: ModelTier) -> list[ModelTier]:
@@ -267,13 +285,19 @@ def retry_tiers(model_tier: ModelTier) -> list[ModelTier]:
     return [model_tier, model_tier, model_tier]
 
 
-async def _chat_json_with_retries(model_tier: ModelTier, messages: list[dict[str, str]], max_tokens: int, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
+async def _chat_json_with_retries(
+    model_tier: ModelTier,
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    on_chunk: Callable[[str], None] | None = None,
+    on_diffusion: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     last_error: Exception | None = None
     for tier in retry_tiers(model_tier):
         if not get_model_config(tier).configured:
             continue
         try:
-            return await _stream_chat_json(tier, messages, max_tokens, on_chunk=on_chunk)
+            return await _stream_chat_json(tier, messages, max_tokens, on_chunk=on_chunk, on_diffusion=on_diffusion)
         except Exception as exc:
             last_error = exc
     if last_error:
@@ -365,7 +389,13 @@ async def approve_rename(life: Life, new_name: str, opportunity: RenameOpportuni
     return {"approved": True, "reason": "家人看见这次名字带来的压力，同意给你一个重新命名自己的机会。"}
 
 
-async def generate_year(life: Life, history: list[dict[str, Any]], model_tier: ModelTier, on_chunk: Callable[[str], None] | None = None) -> dict[str, Any]:
+async def generate_year(
+    life: Life,
+    history: list[dict[str, Any]],
+    model_tier: ModelTier,
+    on_chunk: Callable[[str], None] | None = None,
+    on_diffusion: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     if not get_model_config(model_tier).configured:
         if on_chunk:
             on_chunk("使用本地生成器创建年度档案...")
@@ -392,6 +422,7 @@ async def generate_year(life: Life, history: list[dict[str, Any]], model_tier: M
             ],
             max_tokens=2600,
             on_chunk=on_chunk,
+            on_diffusion=on_diffusion,
         )
         return _normalize_year(result)
     except Exception:

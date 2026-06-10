@@ -187,6 +187,7 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [streamStatus, setStreamStatus] = useState('');
   const [streamBuffer, setStreamBuffer] = useState('');
+  const [streamDiffusing, setStreamDiffusing] = useState(false);
   const [sealedNotice, setSealedNotice] = useState<SealedFutureLetterNotice | null>(null);
   const [deliveredLetters, setDeliveredLetters] = useState<DeliveredFutureLetter[]>([]);
 
@@ -213,12 +214,17 @@ function App() {
   function resetStream(status = '') {
     setStreamStatus(status);
     setStreamBuffer('');
+    setStreamDiffusing(false);
   }
 
   function streamHandlers() {
     return {
       onStatus: setStreamStatus,
-      onChunk: (chunk: string) => setStreamBuffer((prev) => `${prev}${chunk}`)
+      onChunk: (chunk: string) => setStreamBuffer((prev) => `${prev}${chunk}`),
+      onDiffusion: (content: string) => {
+        setStreamDiffusing(true);
+        setStreamBuffer(content);
+      }
     };
   }
 
@@ -594,9 +600,9 @@ function App() {
         {user && <ModelTierSwitcher status={modelTier} busy={busy} onChange={onModelTierChange} />}
         {authLoading && <EmptyState icon={<Archive />} text="正在读取账户档案" action="等待" onAction={() => undefined} />}
         {!authLoading && !user && <AuthPanel busy={busy} onSubmit={onAuth} />}
-        {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} savedLives={savedLives} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={copyShareLink} />}
+        {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} savedLives={savedLives} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={copyShareLink} />}
         {user && view === 'year' && snapshot?.current_turn && (
-          <AnnualChoice turn={snapshot.current_turn} life={snapshot.life} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} onChoice={onChoice} onParseCustom={async (text) => {
+          <AnnualChoice turn={snapshot.current_turn} life={snapshot.life} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} onChoice={onChoice} onParseCustom={async (text) => {
             const preview = await parseCustomChoice(snapshot.life.id, text);
             if (preview.rename_opportunity) {
               absorbSnapshot({ ...snapshot, current_turn: { ...snapshot.current_turn!, rename_opportunity: preview.rename_opportunity } });
@@ -670,7 +676,7 @@ function AuthPanel({ busy, onSubmit }: { busy: boolean; onSubmit: (action: 'logi
   );
 }
 
-function CreateLife({ onSubmit, busy, streamStatus, streamBuffer, savedLives, shareLinks, onLoadLife, onCreateShare, onRevokeShare, onCopyShare }: { onSubmit: (profile: LifeCreate) => void; busy: boolean; streamStatus: string; streamBuffer: string; savedLives: LifeSummary[]; shareLinks: Record<string, LifeShareInfo | null>; onLoadLife: (lifeId: string) => void; onCreateShare: (lifeId: string) => void; onRevokeShare: (lifeId: string) => void; onCopyShare: (share: LifeShareInfo) => void }) {
+function CreateLife({ onSubmit, busy, streamStatus, streamBuffer, streamDiffusing, savedLives, shareLinks, onLoadLife, onCreateShare, onRevokeShare, onCopyShare }: { onSubmit: (profile: LifeCreate) => void; busy: boolean; streamStatus: string; streamBuffer: string; streamDiffusing: boolean; savedLives: LifeSummary[]; shareLinks: Record<string, LifeShareInfo | null>; onLoadLife: (lifeId: string) => void; onCreateShare: (lifeId: string) => void; onRevokeShare: (lifeId: string) => void; onCopyShare: (share: LifeShareInfo) => void }) {
   const [profile, setProfile] = useState<LifeCreate>(defaultProfile);
   function set<K extends keyof LifeCreate>(key: K, value: LifeCreate[K]) {
     setProfile((prev) => ({ ...prev, [key]: value }));
@@ -703,7 +709,7 @@ function CreateLife({ onSubmit, busy, streamStatus, streamBuffer, savedLives, sh
         </form>
         <SavedLives lives={savedLives} busy={busy} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={onCopyShare} />
       </div>
-      <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="create" />
+      <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="create" diffusing={streamDiffusing} />
     </Panel>
   );
 }
@@ -751,7 +757,7 @@ function ChipGroup({ title, values, selected, onToggle }: { title: string; value
   return <div className="chip-group wide"><span>{title}</span><div>{values.map((value) => <button type="button" className={selected.includes(value) ? 'chip selected' : 'chip'} key={value} onClick={() => onToggle(value)}>{value}</button>)}</div></div>;
 }
 
-function AnnualChoice({ turn, life, busy, streamStatus, streamBuffer, onChoice, onParseCustom, onCustomCommit, onRename, onTimeline }: { turn: AnnualTurn; life: Life; busy: boolean; streamStatus: string; streamBuffer: string; onChoice: (choice: Choice) => void; onParseCustom: (text: string) => Promise<CustomChoicePreview>; onCustomCommit: (choice: Choice) => void; onRename: (newName: string) => Promise<RenameResult | null>; onTimeline: () => void }) {
+function AnnualChoice({ turn, life, busy, streamStatus, streamBuffer, streamDiffusing, onChoice, onParseCustom, onCustomCommit, onRename, onTimeline }: { turn: AnnualTurn; life: Life; busy: boolean; streamStatus: string; streamBuffer: string; streamDiffusing: boolean; onChoice: (choice: Choice) => void; onParseCustom: (text: string) => Promise<CustomChoicePreview>; onCustomCommit: (choice: Choice) => void; onRename: (newName: string) => Promise<RenameResult | null>; onTimeline: () => void }) {
   const [customText, setCustomText] = useState('');
   const [preview, setPreview] = useState<CustomChoicePreview | null>(null);
   const [customBusy, setCustomBusy] = useState(false);
@@ -796,7 +802,7 @@ function AnnualChoice({ turn, life, busy, streamStatus, streamBuffer, onChoice, 
             <button type="button" disabled={renameDisabled} onClick={() => setRenameOpen(true)}>{life.rename_count >= 3 ? '改名次数已用完' : '改名'}</button>
           </article>
         )}
-        <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="year" />
+        <GenerationStream status={streamStatus} buffer={streamBuffer} active={busy} mode="year" diffusing={streamDiffusing} />
         <h2>你的选择</h2>
         <div className="choices-grid">{turn.choices.map((choice) => <ChoiceCard key={choice.id} choice={choice} disabled={busy} onChoose={() => onChoice(choice)} />)}</div>
         <div className="custom-box">
@@ -848,14 +854,15 @@ function SharedDeathPanel({ snapshot, onReport }: { snapshot: PublicLifeSnapshot
   return <Panel eyebrow="03 死亡结算" title="共享人生结案" subtitle="这份人生档案已经抵达终点。"><div className="death-card"><div className="photo-stub" /><dl><dt>姓名</dt><dd>{snapshot.life.profile.name}</dd><dt>出生年份</dt><dd>{snapshot.life.profile.birth_year}</dd><dt>死亡年份</dt><dd>{snapshot.life.death_year}</dd><dt>享年</dt><dd>{snapshot.life.age}</dd><dt>死亡原因</dt><dd>{snapshot.life.death_cause}</dd></dl><blockquote>{snapshot.life.epitaph}</blockquote><div className="actions"><button className="primary" onClick={onReport}>查看完整报告</button></div></div></Panel>;
 }
 
-function GenerationStream({ status, buffer, active, mode }: { status: string; buffer: string; active: boolean; mode: 'create' | 'year' }) {
+function GenerationStream({ status, buffer, active, mode, diffusing }: { status: string; buffer: string; active: boolean; mode: 'create' | 'year'; diffusing: boolean }) {
   if (!active) return null;
   const draft = extractGenerationDraft(buffer);
   const news = draft.news.length ? draft.news : [{}, {}, {}];
   const choices = draft.choices.length ? draft.choices : [{}, {}, {}];
   return (
-    <section className="generation-stream">
-      <div className="generation-head"><span>生成中</span><strong>{status || '正在整理人生档案...'}</strong></div>
+    <section className={diffusing ? 'generation-stream diffusing' : 'generation-stream'}>
+      <div className="generation-head"><span>{diffusing ? '扩散去噪' : '生成中'}</span><strong>{status || (diffusing ? '正在从噪声中还原人生档案...' : '正在整理人生档案...')}</strong></div>
+      {diffusing && <div className="diffusion-meter" aria-hidden="true"><span /><span /><span /></div>}
       <header className="section-header"><span>{mode === 'create' ? '第一年正在形成' : '下一年正在形成'}</span><Search size={18} /></header>
       <div className="news-list generation-news">
         {news.slice(0, 3).map((item, index) => (
