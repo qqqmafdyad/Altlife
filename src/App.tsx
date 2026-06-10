@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
 import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
-import { archiveAdminLife, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getAdminLife, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminUser } from './api';
-import type { AdminLifeSummary, AdminLifeUpdate, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
+import { archiveAdminLife, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getAdminLife, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminUser } from './api';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -180,6 +180,7 @@ function App() {
   const [modelTier, setModelTier] = useState<ModelTierStatus | null>(null);
   const [adminUsers, setAdminUsers] = useState<AdminUser[] | null>(null);
   const [adminLives, setAdminLives] = useState<AdminLifeSummary[] | null>(null);
+  const [adminModels, setAdminModels] = useState<AdminModelConfig[] | null>(null);
   const [adminLifeDetail, setAdminLifeDetail] = useState<LifeSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -285,6 +286,8 @@ function App() {
       setUser(null);
       setSavedLives([]);
       setAdminUsers(null);
+      setAdminLives(null);
+      setAdminModels(null);
       setSnapshot(null);
       setTimeline(null);
       setReport(null);
@@ -403,11 +406,12 @@ function App() {
   }
 
   async function openAdmin() {
-    const result = await guarded(() => Promise.all([listAdminUsers(), listAdminLives()]));
+    const result = await guarded(() => Promise.all([listAdminUsers(), listAdminLives(), listAdminModels()]));
     if (result) {
-      const [users, lives] = result;
+      const [users, lives, models] = result;
       setAdminUsers(users);
       setAdminLives(lives);
+      setAdminModels(models);
       setView('admin');
     }
   }
@@ -506,6 +510,14 @@ function App() {
     }
   }
 
+  async function onAdminModelUpdate(tier: ModelTier, payload: AdminModelConfigUpdate) {
+    const result = await guarded(() => updateAdminModel(tier, payload));
+    if (result) {
+      setAdminModels((prev) => prev?.map((item) => item.tier === result.tier ? result : item) ?? [result]);
+      await refreshModelTier();
+    }
+  }
+
   async function openReport() {
     if (!snapshot) return;
     const result = await guarded(() => getReport(snapshot.life.id));
@@ -595,7 +607,7 @@ function App() {
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
-        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onOpenLife={onAdminLifeOpen} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} onReviveLife={onAdminLifeRevive} />}
+        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} models={adminModels} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onOpenLife={onAdminLifeOpen} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} onReviveLife={onAdminLifeRevive} onSaveModel={onAdminModelUpdate} />}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
@@ -1118,8 +1130,8 @@ function TimelinePanel({ timeline, onLoad }: { timeline: TimelineResponse | null
   return <Panel eyebrow="03 时间线" title="人生时间线" subtitle="查看你走过的路和坍缩分支。"><div className="timeline">{timeline.turns.map((turn) => <TimelineRow key={turn.id} turn={turn} />)}</div></Panel>;
 }
 
-function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onOpenLife, onArchiveLife, onDeleteLife, onReviveLife }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onOpenLife: (lifeId: string) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void; onReviveLife: (lifeId: string) => void }) {
-  const [activeTab, setActiveTab] = useState<'users' | 'lives'>('users');
+function AdminPanel({ users, lives, models, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onOpenLife, onArchiveLife, onDeleteLife, onReviveLife, onSaveModel }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; models: AdminModelConfig[] | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onOpenLife: (lifeId: string) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void; onReviveLife: (lifeId: string) => void; onSaveModel: (tier: ModelTier, payload: AdminModelConfigUpdate) => void }) {
+  const [activeTab, setActiveTab] = useState<'users' | 'lives' | 'models'>('users');
   const [selectedUserId, setSelectedUserId] = useState('');
   const [includeArchived, setIncludeArchived] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -1169,6 +1181,7 @@ function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpd
       <div className="admin-tabs">
         <button className={activeTab === 'users' ? 'active' : ''} onClick={() => setActiveTab('users')}>用户</button>
         <button className={activeTab === 'lives' ? 'active' : ''} onClick={() => setActiveTab('lives')}>人生档案</button>
+        <button className={activeTab === 'models' ? 'active' : ''} onClick={() => setActiveTab('models')}>模型</button>
       </div>
 
       {activeTab === 'users' && (
@@ -1277,7 +1290,55 @@ function AdminPanel({ users, lives, currentUserId, busy, onLoad, onCreate, onUpd
           )}
         </div>
       )}
+      {activeTab === 'models' && (
+        <div className="admin-models">
+          {!models ? (
+            <EmptyState icon={<Settings />} text="模型配置尚未载入" action="读取模型" onAction={onLoad} />
+          ) : (
+            <>
+              <header><span>级别</span><span>状态</span><span>Base URL</span><span>模型</span><span>密钥</span><span>操作</span></header>
+              {models.map((model) => <AdminModelRow key={model.tier} config={model} busy={busy} onSave={onSaveModel} />)}
+            </>
+          )}
+        </div>
+      )}
     </Panel>
+  );
+}
+
+function AdminModelRow({ config, busy, onSave }: { config: AdminModelConfig; busy: boolean; onSave: (tier: ModelTier, payload: AdminModelConfigUpdate) => void }) {
+  const [enabled, setEnabled] = useState(config.enabled);
+  const [baseUrl, setBaseUrl] = useState(config.base_url ?? '');
+  const [modelName, setModelName] = useState(config.model ?? '');
+  const [apiKey, setApiKey] = useState('');
+
+  useEffect(() => {
+    setEnabled(config.enabled);
+    setBaseUrl(config.base_url ?? '');
+    setModelName(config.model ?? '');
+    setApiKey('');
+  }, [config]);
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const payload: AdminModelConfigUpdate = {
+      enabled,
+      base_url: baseUrl.trim() || null,
+      model: modelName.trim() || null
+    };
+    if (apiKey.trim()) payload.api_key = apiKey.trim();
+    onSave(config.tier, payload);
+  }
+
+  return (
+    <form className={config.enabled ? 'admin-model-row' : 'admin-model-row disabled'} onSubmit={submit}>
+      <strong>{tierLabels[config.tier]}</strong>
+      <label className="admin-toggle"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => setEnabled(event.target.checked)} /><span>{enabled ? '启用' : '禁用'}</span></label>
+      <input value={baseUrl} placeholder="默认 Base URL" onChange={(event) => setBaseUrl(event.target.value)} maxLength={300} />
+      <input value={modelName} placeholder="默认模型名" onChange={(event) => setModelName(event.target.value)} maxLength={160} />
+      <input type="password" value={apiKey} placeholder={config.has_api_key ? '已配置，留空不改' : '未配置 API key'} onChange={(event) => setApiKey(event.target.value)} maxLength={4000} />
+      <div className="admin-actions"><button className="primary small" disabled={busy}>保存</button></div>
+    </form>
   );
 }
 

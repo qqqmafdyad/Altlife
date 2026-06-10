@@ -93,6 +93,22 @@ export type ModelTierStatus = {
   high_exhausted: boolean;
 };
 
+export type AdminModelConfig = {
+  tier: ModelTier;
+  enabled: boolean;
+  has_api_key: boolean;
+  base_url: string | null;
+  model: string | null;
+  updated_at: string | null;
+};
+
+export type AdminModelConfigUpdate = {
+  enabled?: boolean;
+  api_key?: string | null;
+  base_url?: string | null;
+  model?: string | null;
+};
+
 export type LifeCreate = {
   name: string;
   birth_year: number;

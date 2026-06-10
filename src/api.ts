@@ -1,4 +1,4 @@
-import type { AdminLifeSummary, AdminLifeUpdate, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -160,6 +160,17 @@ export function updateAdminUser(userId: string, payload: AdminUserUpdate) {
 
 export function deleteAdminUser(userId: string) {
   return request<{ ok: boolean }>(`/api/admin/users/${userId}`, { method: 'DELETE' });
+}
+
+export function listAdminModels() {
+  return request<AdminModelConfig[]>('/api/admin/models');
+}
+
+export function updateAdminModel(tier: ModelTier, payload: AdminModelConfigUpdate) {
+  return request<AdminModelConfig>(`/api/admin/models/${tier}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
 }
 
 export function getModelTier() {

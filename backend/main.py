@@ -15,10 +15,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from . import llm, store
-from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, ModelTier, is_quota_model_tier, normalize_model_tier, visible_model_tiers
+from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, MODEL_TIERS, ModelTier, is_quota_model_tier, normalize_model_tier, visible_model_tiers
 from .models import (
     AdminLifeSummary,
     AdminLifeUpdate,
+    AdminModelConfig,
+    AdminModelConfigUpdate,
     AdminUser,
     AdminUserCreate,
     AdminUserUpdate,
@@ -196,7 +198,11 @@ def today_key() -> str:
 
 def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> ModelTierStatus:
     beta_enabled = bool(user.get("beta_enabled"))
+    enabled_tiers = [item["tier"] for item in store.list_model_configs(visible_model_tiers(beta_enabled)) if item.get("enabled")]
     selected = normalize_model_tier(store.get_model_preference(user["id"]), beta_enabled=beta_enabled)
+    if selected not in enabled_tiers:
+        selected = DEFAULT_MODEL_TIER if DEFAULT_MODEL_TIER in enabled_tiers else (enabled_tiers[0] if enabled_tiers else DEFAULT_MODEL_TIER)
+        store.set_model_preference(user["id"], selected)
     used = store.get_high_model_usage(user["id"], today_key())
     remaining = max(0, HIGH_TIER_DAILY_LIMIT - used)
     if is_quota_model_tier(selected) and remaining <= 0:
@@ -205,7 +211,7 @@ def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> Mo
     return ModelTierStatus(
         selected_tier=selected,
         effective_tier=effective_tier or selected,
-        available_tiers=list(visible_model_tiers(beta_enabled)),
+        available_tiers=enabled_tiers,
         beta_enabled=beta_enabled,
         high_daily_limit=HIGH_TIER_DAILY_LIMIT,
         high_remaining=remaining,
@@ -213,8 +219,24 @@ def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> Mo
     )
 
 
+def admin_model_config(config: dict) -> AdminModelConfig:
+    return AdminModelConfig(
+        tier=config["tier"],
+        enabled=bool(config.get("enabled")),
+        has_api_key=bool(config.get("api_key")),
+        base_url=config.get("base_url"),
+        model=config.get("model"),
+        updated_at=config.get("updated_at"),
+    )
+
+
 def consume_model_tier(user: dict) -> ModelTier:
-    selected = normalize_model_tier(store.get_model_preference(user["id"]), beta_enabled=bool(user.get("beta_enabled")))
+    beta_enabled = bool(user.get("beta_enabled"))
+    enabled_tiers = [item["tier"] for item in store.list_model_configs(visible_model_tiers(beta_enabled)) if item.get("enabled")]
+    selected = normalize_model_tier(store.get_model_preference(user["id"]), beta_enabled=beta_enabled)
+    if selected not in enabled_tiers:
+        selected = DEFAULT_MODEL_TIER if DEFAULT_MODEL_TIER in enabled_tiers else (enabled_tiers[0] if enabled_tiers else DEFAULT_MODEL_TIER)
+        store.set_model_preference(user["id"], selected)
     if not is_quota_model_tier(selected):
         return selected
     used = store.get_high_model_usage(user["id"], today_key())
@@ -650,6 +672,22 @@ def delete_admin_user(user_id: str, admin: dict = Depends(require_admin)) -> dic
     if not deleted:
         raise HTTPException(status_code=404, detail="User not found")
     return {"ok": True}
+
+
+@app.get("/api/admin/models", response_model=list[AdminModelConfig])
+def admin_models(_: dict = Depends(require_admin)) -> list[AdminModelConfig]:
+    return [admin_model_config(item) for item in store.list_model_configs(MODEL_TIERS)]
+
+
+@app.patch("/api/admin/models/{tier}", response_model=AdminModelConfig)
+def update_admin_model(tier: ModelTier, body: AdminModelConfigUpdate, _: dict = Depends(require_admin)) -> AdminModelConfig:
+    updates = body.model_dump(exclude_unset=True)
+    for key in ("api_key", "base_url", "model"):
+        if key in updates and isinstance(updates[key], str):
+            value = updates[key].strip()
+            updates[key] = value or None
+    updated = store.upsert_model_config(tier, updates)
+    return admin_model_config(updated)
 
 
 @app.get("/api/me/model-tier", response_model=ModelTierStatus)

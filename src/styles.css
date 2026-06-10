@@ -1082,6 +1082,53 @@ button.danger:hover {
   color: #7d6d54;
 }
 
+.admin-models {
+  display: grid;
+  gap: 10px;
+  max-width: 1280px;
+  overflow-x: auto;
+}
+
+.admin-models header,
+.admin-model-row {
+  min-width: 1080px;
+  display: grid;
+  grid-template-columns: 100px 90px minmax(220px, 1fr) minmax(160px, 0.8fr) minmax(180px, 0.8fr) 90px;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-models header {
+  padding: 0 12px 8px;
+  color: #806f55;
+  font-size: 13px;
+  font-weight: 800;
+  border-bottom: 1px solid #d5c8ad;
+}
+
+.admin-model-row {
+  padding: 12px;
+  border: 1px solid #d4c6a9;
+  border-radius: 7px;
+  background: rgba(250, 245, 234, 0.72);
+}
+
+.admin-model-row.disabled {
+  border-color: #b9b1a0;
+  background: rgba(239, 233, 221, 0.72);
+}
+
+.admin-model-row input[type="text"],
+.admin-model-row input[type="password"],
+.admin-model-row input:not([type]) {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #c4b48e;
+  border-radius: 5px;
+  background: #fff;
+  font-size: 13px;
+}
+
 .letter-overlay {
   position: fixed;
   inset: 0;

@@ -123,6 +123,22 @@ class ModelTierStatus(BaseModel):
     high_exhausted: bool
 
 
+class AdminModelConfig(BaseModel):
+    tier: ModelTier
+    enabled: bool = True
+    has_api_key: bool = False
+    base_url: str | None = None
+    model: str | None = None
+    updated_at: str | None = None
+
+
+class AdminModelConfigUpdate(BaseModel):
+    enabled: bool | None = None
+    api_key: str | None = Field(default=None, max_length=4000)
+    base_url: str | None = Field(default=None, max_length=300)
+    model: str | None = Field(default=None, max_length=160)
+
+
 class LifeShareInfo(BaseModel):
     token: str
     share_path: str

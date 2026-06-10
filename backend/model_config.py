@@ -69,6 +69,19 @@ def get_model_config(tier: ModelTier) -> ModelTierConfig:
         base_url = base_url or os.getenv("OPENAI_BASE_URL")
         model = model or os.getenv("OPENAI_MODEL")
 
+    try:
+        from . import store
+
+        override = store.get_model_config_override(tier)
+    except Exception:
+        override = None
+    if override and not override.get("enabled"):
+        api_key = None
+    elif override:
+        api_key = override.get("api_key") or api_key
+        base_url = override.get("base_url") or base_url
+        model = override.get("model") or model
+
     return ModelTierConfig(
         tier=tier,
         api_key=api_key,

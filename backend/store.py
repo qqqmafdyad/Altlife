@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS model_usage (
   PRIMARY KEY(user_id, usage_date),
   FOREIGN KEY(user_id) REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS model_configs (
+  tier TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  api_key TEXT,
+  base_url TEXT,
+  model TEXT,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS future_letters (
   id TEXT PRIMARY KEY,
   life_id TEXT NOT NULL,
@@ -436,6 +444,62 @@ def _coerce_admin_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
     user["is_banned"] = bool(user["is_banned"])
     user["lives_count"] = int(user["lives_count"])
     return user
+
+
+def list_model_configs(tiers: tuple[str, ...]) -> list[dict[str, Any]]:
+    if not tiers:
+        return []
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM model_configs WHERE tier IN ({','.join('?' for _ in tiers)})",
+            tiers,
+        ).fetchall()
+    by_tier = {row["tier"]: dict(row) for row in rows}
+    return [_coerce_model_config(by_tier.get(tier), tier) for tier in tiers]
+
+
+def get_model_config_override(tier: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM model_configs WHERE tier = ?", (tier,)).fetchone()
+    if not row:
+        return None
+    return _coerce_model_config(row, tier)
+
+
+def upsert_model_config(tier: str, updates: dict[str, Any]) -> dict[str, Any]:
+    current = get_model_config_override(tier) or {"tier": tier, "enabled": True, "api_key": None, "base_url": None, "model": None}
+    merged = current | {key: value for key, value in updates.items() if key != "api_key" or value is not None}
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO model_configs (tier, enabled, api_key, base_url, model, updated_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(tier) DO UPDATE SET
+              enabled = excluded.enabled,
+              api_key = excluded.api_key,
+              base_url = excluded.base_url,
+              model = excluded.model,
+              updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                tier,
+                1 if merged.get("enabled") else 0,
+                merged.get("api_key"),
+                merged.get("base_url"),
+                merged.get("model"),
+            ),
+        )
+        row = conn.execute("SELECT * FROM model_configs WHERE tier = ?", (tier,)).fetchone()
+    return _coerce_model_config(row, tier)
+
+
+def _coerce_model_config(row: sqlite3.Row | dict[str, Any] | None, tier: str) -> dict[str, Any]:
+    if not row:
+        return {"tier": tier, "enabled": True, "api_key": None, "base_url": None, "model": None, "updated_at": None}
+    config = dict(row)
+    config["tier"] = tier
+    config["enabled"] = bool(config.get("enabled"))
+    return config
 
 
 def get_model_preference(user_id: str) -> str | None:
