@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 from typing import Any, Callable
 
@@ -231,10 +232,11 @@ def _openai_client(tier: ModelTier):
     from openai import AsyncOpenAI
 
     config = get_model_config(tier)
+    proxy_url = os.getenv("ALTLIFE_PROXY_URL")
     return AsyncOpenAI(
         api_key=config.api_key,
         base_url=config.base_url,
-        http_client=httpx.AsyncClient(trust_env=False),
+        http_client=httpx.AsyncClient(trust_env=False, proxy=proxy_url),
     )
 
 
