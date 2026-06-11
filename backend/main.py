@@ -12,7 +12,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 
@@ -61,6 +61,12 @@ from .models import (
     UserLogin,
     UserProfile,
     UserRegister,
+    RoomCreate,
+    RoomMemberInfo,
+    RoomMode,
+    RoomReadyPayload,
+    RoomState,
+    RoomStatus,
 )
 from .state import advance_life, build_report, create_life, generate_turn
 
@@ -71,6 +77,34 @@ SHARE_PATH_PREFIX = "/share"
 _COOKIE_SECURE = os.environ.get("ALTLIFE_COOKIE_INSECURE", "").lower() not in ("1", "true")
 _last_session_cleanup = 0.0
 _life_locks: dict[str, asyncio.Lock] = {}
+
+
+class _RoomManager:
+    def __init__(self) -> None:
+        self._connections: dict[str, list[WebSocket]] = {}
+
+    async def connect(self, room_id: str, ws: WebSocket) -> None:
+        await ws.accept()
+        self._connections.setdefault(room_id, []).append(ws)
+
+    def disconnect(self, room_id: str, ws: WebSocket) -> None:
+        conns = self._connections.get(room_id, [])
+        if ws in conns:
+            conns.remove(ws)
+
+    async def broadcast(self, room_id: str, event: dict) -> None:
+        conns = self._connections.get(room_id, [])
+        dead: list[WebSocket] = []
+        for ws in list(conns):
+            try:
+                await ws.send_json(event)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(room_id, ws)
+
+
+_room_manager = _RoomManager()
 
 app = FastAPI(title="AltLife API")
 app.add_middleware(
@@ -172,6 +206,52 @@ def _migrate_guest(session_id: str | None, real_user_id: str) -> None:
         return
     store.reassign_lives(guest["id"], real_user_id)
     store.delete_guest_user(guest["id"])
+
+
+def _build_room_state(room: dict) -> RoomState:
+    raw_members = store.get_room_members(room["id"])
+    members: list[RoomMemberInfo] = []
+    for m in raw_members:
+        life_summary: dict | None = None
+        if m.get("life_id"):
+            life_data = store.get_life(m["life_id"])
+            if life_data:
+                life_summary = life_data
+        members.append(RoomMemberInfo(
+            user_id=m["user_id"],
+            username=m["username"],
+            life_id=m.get("life_id"),
+            character_name=m.get("character_name"),
+            is_ready=bool(m.get("is_ready")),
+            current_year=life_summary["current_year"] if life_summary else None,
+            age=life_summary["age"] if life_summary else None,
+            is_alive=life_summary["is_alive"] if life_summary else None,
+            public_state=life_summary["public_state"] if life_summary else None,
+        ))
+    life_create_data: LifeCreate | None = None
+    if room.get("life_create_data"):
+        try:
+            life_create_data = LifeCreate.model_validate_json(room["life_create_data"])
+        except Exception:
+            pass
+    return RoomState(
+        id=room["id"],
+        creator_id=room["creator_id"],
+        mode=RoomMode(room["mode"]),
+        status=RoomStatus(room["status"]),
+        invite_token=room["invite_token"],
+        life_create_data=life_create_data,
+        members=members,
+        created_at=room["created_at"],
+    )
+
+
+async def _broadcast_life_update(life_id: str, user_id: str) -> None:
+    room = store.get_user_active_room(user_id)
+    if not room:
+        return
+    room_state = _build_room_state(room)
+    await _room_manager.broadcast(room["id"], {"type": "room_update", "payload": room_state.model_dump()})
 
 
 def require_user(
@@ -511,6 +591,7 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, o
             report = build_report(life, load_turns(life_id))
             store.save_report(life_id, report.model_dump())
         store.save_life(life.model_dump())
+        asyncio.create_task(_broadcast_life_update(life_id, user["id"]))
         return snapshot_with_letters(life, next_turn, new_letter_notice)
 
 
@@ -543,6 +624,7 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
             report = build_report(life, load_turns(life_id))
             store.save_report(life_id, report.model_dump())
         store.save_life(life.model_dump())
+        asyncio.create_task(_broadcast_life_update(life_id, user["id"]))
         return snapshot_with_letters(life, next_turn, new_letter_notice)
 
 
@@ -1119,3 +1201,182 @@ def report(life_id: str, user: dict = Depends(require_user)) -> LifeReport:
     result = build_report(life, load_turns(life_id))
     store.save_report(life_id, result.model_dump())
     return result
+
+
+# ── Room Routes ────────────────────────────────────────────────────────────
+
+
+@app.post("/api/rooms", response_model=RoomState)
+def create_room(body: RoomCreate, user: dict = Depends(require_user)) -> RoomState:
+    if bool(user.get("is_guest")):
+        raise HTTPException(status_code=403, detail="联机对战需要登录")
+    room_id = str(uuid.uuid4())
+    invite_token = secrets.token_urlsafe(12)
+    created_at = now_iso()
+    store.create_room(
+        room_id=room_id,
+        creator_id=user["id"],
+        mode=body.mode.value,
+        life_create_data_json=body.life_create.model_dump_json(),
+        invite_token=invite_token,
+        created_at=created_at,
+    )
+    room = store.get_room(room_id)
+    return _build_room_state(room)
+
+
+@app.get("/api/rooms/active", response_model=RoomState | None)
+def get_active_room(user: dict = Depends(require_user)) -> RoomState | None:
+    room = store.get_user_active_room(user["id"])
+    return _build_room_state(room) if room else None
+
+
+@app.get("/api/rooms/{room_id}", response_model=RoomState)
+def get_room(room_id: str, user: dict = Depends(require_user)) -> RoomState:
+    room = store.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    return _build_room_state(room)
+
+
+@app.post("/api/rooms/join/{invite_token}", response_model=RoomState)
+async def join_room(invite_token: str, user: dict = Depends(require_user)) -> RoomState:
+    if bool(user.get("is_guest")):
+        raise HTTPException(status_code=403, detail="联机对战需要登录")
+    room = store.get_room_by_invite(invite_token)
+    if not room:
+        raise HTTPException(status_code=404, detail="邀请链接无效")
+    if room["status"] != "waiting":
+        raise HTTPException(status_code=409, detail="对局已开始或已结束")
+    members = store.get_room_members(room["id"])
+    if len(members) >= 2:
+        raise HTTPException(status_code=409, detail="对局已满员")
+    if any(m["user_id"] == user["id"] for m in members):
+        return _build_room_state(room)
+    store.add_room_member(room["id"], user["id"], now_iso())
+    updated = store.get_room(room["id"])
+    state = _build_room_state(updated)
+    await _room_manager.broadcast(room["id"], {"type": "room_update", "payload": state.model_dump()})
+    return state
+
+
+@app.post("/api/rooms/{room_id}/ready", response_model=RoomState)
+async def set_room_ready(room_id: str, body: RoomReadyPayload, user: dict = Depends(require_user)) -> RoomState:
+    room = store.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    if room["status"] != "waiting":
+        raise HTTPException(status_code=409, detail="对局已开始")
+    members = store.get_room_members(room_id)
+    if not any(m["user_id"] == user["id"] for m in members):
+        raise HTTPException(status_code=403, detail="Not a member of this room")
+    store.set_room_member_ready(room_id, user["id"], None, body.character_name)
+    members = store.get_room_members(room_id)
+    if len(members) == 2 and all(bool(m["is_ready"]) for m in members):
+        await _start_room(room, members, body)
+    updated = store.get_room(room_id)
+    state = _build_room_state(updated)
+    await _room_manager.broadcast(room_id, {"type": "room_update", "payload": state.model_dump()})
+    return state
+
+
+@app.post("/api/rooms/{room_id}/leave", response_model=dict)
+async def leave_room(room_id: str, user: dict = Depends(require_user)) -> dict:
+    room = store.get_room(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    store.set_room_status(room_id, "finished")
+    updated = store.get_room(room_id)
+    state = _build_room_state(updated)
+    await _room_manager.broadcast(room_id, {"type": "room_update", "payload": state.model_dump()})
+    return {"ok": True}
+
+
+async def _start_room(room: dict, members: list[dict], last_ready: RoomReadyPayload) -> None:
+    room_id = room["id"]
+    mode = room["mode"]
+    base_life_create: LifeCreate | None = None
+    if room.get("life_create_data"):
+        try:
+            base_life_create = LifeCreate.model_validate_json(room["life_create_data"])
+        except Exception:
+            pass
+
+    for m in members:
+        user_data = store.get_user(m["user_id"])
+        if not user_data:
+            continue
+        # Build LifeCreate for this member
+        character_name = m.get("character_name") or (user_data.get("username") or "玩家")
+        if mode == "identical" and base_life_create:
+            lc = base_life_create.model_copy(update={"name": character_name})
+        elif mode == "same_world" and base_life_create:
+            # Use last_ready's override if available, otherwise fall back to base
+            if last_ready.life_create_override and m["user_id"] == members[-1]["user_id"]:
+                override = last_ready.life_create_override
+                lc = override.model_copy(update={"name": character_name})
+            else:
+                lc = base_life_create.model_copy(update={"name": character_name})
+        else:
+            lc = LifeCreate(
+                name=character_name,
+                birth_year=2000,
+                birth_place="未知",
+                gender="unspecified",
+                family_structure="original",
+                family_economy="ordinary",
+                family_relationship="average",
+                personality=["普通"],
+                talents=["无特别才能"],
+                weaknesses=["无特别弱点"],
+                world_style="realistic",
+                difficulty="normal",
+            )
+
+        life = create_life(lc)
+        model_tier = "low"
+        turn = await generate_turn(
+            life, [], model_tier=model_tier, on_chunk=None,
+            usage_context={"user_id": m["user_id"], "request_type": "year_generation"},
+        )
+        store.save_life(life.model_dump(), user_id=m["user_id"])
+        store.save_turn(turn.model_dump())
+        store.set_room_member_life(room_id, m["user_id"], life.id)
+
+    store.set_room_status(room_id, "in_progress")
+
+
+@app.websocket("/api/rooms/{room_id}/ws")
+async def room_ws(
+    room_id: str,
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+    altlife_session: str | None = Cookie(default=None),
+) -> None:
+    session_id = token or altlife_session
+    user: dict | None = None
+    if session_id:
+        user = store.get_session_user(session_id, now_iso())
+    if not user:
+        await websocket.close(code=4001)
+        return
+    room = store.get_room(room_id)
+    if not room:
+        await websocket.close(code=4004)
+        return
+    members = store.get_room_members(room_id)
+    if not any(m["user_id"] == user["id"] for m in members):
+        await websocket.close(code=4003)
+        return
+
+    await _room_manager.connect(room_id, websocket)
+    try:
+        state = _build_room_state(room)
+        await websocket.send_json({"type": "room_update", "payload": state.model_dump()})
+        while True:
+            try:
+                await websocket.receive_text()
+            except WebSocketDisconnect:
+                break
+    finally:
+        _room_manager.disconnect(room_id, websocket)

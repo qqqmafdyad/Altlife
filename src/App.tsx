@@ -1,7 +1,7 @@
 import { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RefreshCw, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, User, UserCog, X } from 'lucide-react';
-import { archiveAdminLife, bindEmail, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getAdminLife, getAdminModelUsage, getAdminSettings, getCaptcha, getLife, getLifeShare, getMe, getModelTier, getMyStats, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, guestLogin, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, resendActivation, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminSettings, updateAdminUser, updateUsername } from './api';
-import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, CaptchaData, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, SiteSettings, SiteSettingsUpdate, TimelineResponse, UserProfile } from './types';
+import { Archive, BookOpen, ChevronRight, Clipboard, Copy, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RefreshCw, RotateCcw, Search, Send, Settings, Share2, Shield, Swords, Trash2, User, UserCog, X } from 'lucide-react';
+import { archiveAdminLife, bindEmail, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, createRoom, deleteAdminLife, deleteAdminUser, getActiveRoom, getAdminLife, getAdminModelUsage, getAdminSettings, getCaptcha, getLife, getLifeShare, getMe, getModelTier, getMyStats, getReport, getRoom, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, guestLogin, joinRoom, leaveRoom, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, resendActivation, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, setRoomReady, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminSettings, updateAdminUser, updateUsername } from './api';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, CaptchaData, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, RoomMemberInfo, RoomState, SealedFutureLetterNotice, SiteSettings, SiteSettingsUpdate, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -61,7 +61,7 @@ const chips = {
   weaknesses: ['拖延', '冲动', '孤独', '敏感', '社交迟钝', '摇摆']
 };
 
-type View = 'create' | 'year' | 'timeline' | 'death' | 'report' | 'admin';
+type View = 'create' | 'year' | 'timeline' | 'death' | 'report' | 'admin' | 'room';
 type SharedView = 'year' | 'timeline' | 'death' | 'report';
 type ChoiceTransitionPhase = 'fading' | 'centering' | 'waiting' | 'docking';
 type ChoiceTransitionRect = { left: number; top: number; width: number; height: number };
@@ -215,6 +215,11 @@ function App() {
   const [adminSettings, setAdminSettings] = useState<SiteSettings | null>(null);
   const [loginPromptOpen, setLoginPromptOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [activeRoom, setActiveRoom] = useState<RoomState | null>(null);
+  const [roomOpponentSnapshot, setRoomOpponentSnapshot] = useState<PublicLifeSnapshot | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [roomInviteCode, setRoomInviteCode] = useState('');
+  const roomWsRef = useRef<WebSocket | null>(null);
   const dossierRef = useRef<HTMLDivElement | null>(null);
   const mobileDossierRef = useRef<HTMLDivElement | null>(null);
   const busyCountRef = useRef(0);
@@ -225,6 +230,7 @@ function App() {
       setActivationSuccess(true);
       window.history.replaceState({}, '', window.location.pathname);
     }
+    const roomInviteParam = params.get('room');
     if (shareToken) {
       getSharedLife(shareToken)
         .then((result) => {
@@ -236,9 +242,22 @@ function App() {
       return;
     }
     getMe()
-      .then((result) => {
+      .then(async (result) => {
+        if (result.session_token) setSessionToken(result.session_token);
         setUser(result.user);
-        return Promise.all([refreshLives(), refreshModelTier()]);
+        const promises: Promise<unknown>[] = [refreshLives(), refreshModelTier()];
+        if (roomInviteParam && !result.user.is_guest) {
+          promises.push(
+            joinRoom(roomInviteParam)
+              .then((room) => {
+                setActiveRoom(room);
+                setView('room');
+              })
+              .catch(() => undefined)
+          );
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+        return Promise.all(promises);
       })
       .catch(() => setUser(null))
       .finally(() => setAuthLoading(false));
@@ -249,6 +268,34 @@ function App() {
     setStreamBuffer('');
     setStreamDiffusing(false);
   }
+
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'in_progress') {
+      if (roomWsRef.current) {
+        roomWsRef.current.close();
+        roomWsRef.current = null;
+      }
+      return;
+    }
+    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    const host = window.location.host;
+    const tokenParam = sessionToken ? `?token=${encodeURIComponent(sessionToken)}` : '';
+    const wsUrl = `${proto}://${host}/api/rooms/${activeRoom.id}/ws${tokenParam}`;
+    const ws = new WebSocket(wsUrl);
+    roomWsRef.current = ws;
+    ws.onmessage = (e) => {
+      try {
+        const evt = JSON.parse(e.data as string);
+        if (evt.type === 'room_update') setActiveRoom(evt.payload as RoomState);
+        if (evt.type === 'opponent_turn') setRoomOpponentSnapshot(evt.payload as PublicLifeSnapshot);
+      } catch { /* ignore */ }
+    };
+    ws.onclose = () => { roomWsRef.current = null; };
+    return () => {
+      ws.close();
+      roomWsRef.current = null;
+    };
+  }, [activeRoom?.id, activeRoom?.status, sessionToken]);
 
   function streamHandlers() {
     return {
@@ -320,6 +367,7 @@ function App() {
       return register(fields.username ?? '', fields.password, fields.email ?? '', fields.captcha_id ?? '', fields.captcha_answer ?? '');
     });
     if (result) {
+      if (result.session_token) setSessionToken(result.session_token);
       setUser(result.user);
       setLoginPromptOpen(false);
       setActivationPending(null);
@@ -335,6 +383,7 @@ function App() {
   async function onGuestLogin() {
     const result = await guarded(() => guestLogin());
     if (result) {
+      if (result.session_token) setSessionToken(result.session_token);
       setUser(result.user);
       setLoginPromptOpen(false);
       await refreshAfterGeneration();
@@ -623,6 +672,36 @@ function App() {
     }
   }
 
+  async function onRoomCreate(mode: 'identical' | 'same_world', lifeCreate: LifeCreate) {
+    const result = await guarded(() => createRoom(mode, lifeCreate));
+    if (result) {
+      setActiveRoom(result);
+      setView('room');
+    }
+  }
+
+  async function onRoomJoin(token: string) {
+    const result = await guarded(() => joinRoom(token));
+    if (result) {
+      setActiveRoom(result);
+      setView('room');
+    }
+  }
+
+  async function onRoomReady(characterName: string, lifeCreateOverride?: LifeCreate) {
+    if (!activeRoom) return;
+    const result = await guarded(() => setRoomReady(activeRoom.id, { character_name: characterName, life_create_override: lifeCreateOverride }));
+    if (result) setActiveRoom(result);
+  }
+
+  async function onRoomLeave() {
+    if (!activeRoom) return;
+    await guarded(() => leaveRoom(activeRoom.id));
+    setActiveRoom(null);
+    setRoomOpponentSnapshot(null);
+    setView('create');
+  }
+
   const navDisabled = !snapshot;
   const choiceTransitionView: ChoiceTransitionView = choiceTransition ? { selectedId: choiceTransition.choice.id, phase: choiceTransition.phase } : null;
   const ghostWidth = choiceTransition ? Math.min(choiceTransition.sourceRect.width, window.innerWidth - 32) : 0;
@@ -698,6 +777,31 @@ function App() {
           <NavButton number="05" active={view === 'report'} disabled={!snapshot || snapshot.life.is_alive} onClick={openReport}>报告</NavButton>
           {user?.is_admin && <NavButton number="06" active={view === 'admin'} onClick={openAdmin}>后台管理</NavButton>}
         </nav>
+        {user && !user.is_guest && (
+          <div className="room-section">
+            <div className="room-section-head"><Swords size={13} /><span>联机对战</span></div>
+            {!activeRoom ? (
+              <div className="room-section-actions">
+                <button className="small primary" onClick={() => setView('room')} disabled={busy}>创建对局</button>
+                <div className="room-join-row">
+                  <input placeholder="邀请码" value={roomInviteCode} onChange={(e) => setRoomInviteCode(e.target.value)} maxLength={32} />
+                  <button className="small" onClick={() => { if (roomInviteCode.trim()) onRoomJoin(roomInviteCode.trim()); }} disabled={busy || !roomInviteCode.trim()}>加入</button>
+                </div>
+              </div>
+            ) : (
+              <button className={`room-active-badge${view === 'room' ? ' active' : ''}`} onClick={() => setView('room')}>
+                <span className={`room-status-badge ${activeRoom.status}`}>{activeRoom.status === 'waiting' ? '等待中' : activeRoom.status === 'in_progress' ? '对战中' : '已结束'}</span>
+                <span>{activeRoom.members.find((m) => m.user_id !== user.id)?.username ?? '等待对手'}</span>
+              </button>
+            )}
+          </div>
+        )}
+        {user?.is_guest && (
+          <div className="room-section">
+            <div className="room-section-head"><Swords size={13} /><span>联机对战</span></div>
+            <button className="small" onClick={() => setLoginPromptOpen(true)}>登录后可参与</button>
+          </div>
+        )}
         <div ref={dossierRef} className={choiceTransition?.phase === 'docking' ? 'folder-card is-receiving' : 'folder-card'}>
           <Archive size={28} />
           <strong>ALT-LIFE DOSSIER</strong>
@@ -730,6 +834,13 @@ function App() {
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
         {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} models={adminModels} modelUsage={adminModelUsage} settings={adminSettings} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onOpenLife={onAdminLifeOpen} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} onReviveLife={onAdminLifeRevive} onSaveModel={onAdminModelUpdate} onSaveSettings={onAdminSettingsUpdate} />}
+        {user && view === 'room' && (
+          !activeRoom
+            ? <RoomCreatePanel busy={busy} onCreate={onRoomCreate} />
+            : activeRoom.status === 'waiting'
+              ? <RoomLobbyPanel room={activeRoom} user={user} busy={busy} onReady={onRoomReady} onLeave={onRoomLeave} />
+              : <RoomGamePanel room={activeRoom} user={user} mySnapshot={snapshot} opponentSnapshot={roomOpponentSnapshot} busy={busy} onChoice={onChoice} onCustomCommit={onCustomCommit} transition={choiceTransitionView} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} />
+        )}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
@@ -1895,6 +2006,167 @@ function EmptyState({ icon, text, action, onAction }: { icon: ReactNode; text: s
 
 function Panel({ eyebrow, title, subtitle, children }: { eyebrow: string; title: string; subtitle: string; children: ReactNode }) {
   return <section className="panel"><header className="panel-head"><div><span>{eyebrow}</span><h2>{title}</h2><p>{subtitle}</p></div><Settings size={20} /></header><div className="paper panel-paper">{children}</div></section>;
+}
+
+// ── Room Components ────────────────────────────────────────────────────────
+
+function RoomCreatePanel({ busy, onCreate }: { busy: boolean; onCreate: (mode: 'identical' | 'same_world', lifeCreate: LifeCreate) => void }) {
+  const [mode, setMode] = useState<'identical' | 'same_world'>('identical');
+  const [profile, setProfile] = useState<LifeCreate>(defaultProfile);
+  function set<K extends keyof LifeCreate>(key: K, value: LifeCreate[K]) {
+    setProfile((prev) => ({ ...prev, [key]: value }));
+  }
+  function toggle(key: 'personality' | 'talents' | 'weaknesses', value: string) {
+    setProfile((prev) => {
+      const exists = prev[key].includes(value);
+      const next = exists ? prev[key].filter((item) => item !== value) : [...prev[key], value].slice(0, 4);
+      return { ...prev, [key]: next.length ? next : [value] };
+    });
+  }
+  return (
+    <Panel eyebrow="联机对战" title="创建对局" subtitle="设定初始参数，邀请对手一起开始人生。">
+      <div className="room-mode-picker">
+        <button type="button" className={mode === 'identical' ? 'room-mode-btn active' : 'room-mode-btn'} onClick={() => setMode('identical')}>
+          <strong>同一起点</strong>
+          <span>两人从完全相同的参数出发</span>
+        </button>
+        <button type="button" className={mode === 'same_world' ? 'room-mode-btn active' : 'room-mode-btn'} onClick={() => setMode('same_world')}>
+          <strong>同一世界</strong>
+          <span>共享世界设定，各自设计角色</span>
+        </button>
+      </div>
+      <form className="dossier-form" onSubmit={(e) => { e.preventDefault(); onCreate(mode, profile); }}>
+        {mode === 'identical' && (
+          <label>角色姓名（加入者可修改）<input value={profile.name} onChange={(e) => set('name', e.target.value)} /></label>
+        )}
+        <label>出生年份<input type="number" value={profile.birth_year} onChange={(e) => set('birth_year', Number(e.target.value))} /></label>
+        <label className="wide">出生地<input value={profile.birth_place} onChange={(e) => set('birth_place', e.target.value)} /></label>
+        {mode === 'identical' && <>
+          <Select label="性别" value={profile.gender} onChange={(value) => set('gender', value as LifeCreate['gender'])} options={[['unspecified', '不预设'], ['female', '女性'], ['male', '男性'], ['nonbinary', '非二元'], ['fluid', '流动']]} />
+          <Select label="家庭结构" value={profile.family_structure} onChange={(value) => set('family_structure', value as LifeCreate['family_structure'])} options={[['original', '原生家庭'], ['single_father', '单父'], ['single_mother', '单母'], ['father_stepmother', '父亲+继母'], ['mother_stepfather', '母亲+继父'], ['two_fathers', '双父'], ['two_mothers', '双母'], ['orphan', '孤儿'], ['guardians', '监护人']]} />
+          <Select label="家庭经济" value={profile.family_economy} onChange={(value) => set('family_economy', value as LifeCreate['family_economy'])} options={[['poor', '贫困'], ['ordinary', '普通'], ['comfortable', '富裕'], ['wealthy', '非常富裕']]} />
+          <Select label="家庭关系" value={profile.family_relationship} onChange={(value) => set('family_relationship', value as LifeCreate['family_relationship'])} options={[['distant', '疏远'], ['average', '一般'], ['warm', '和谐'], ['tense', '紧张']]} />
+          <ChipGroup title="初始性格" values={chips.personality} selected={profile.personality} onToggle={(value) => toggle('personality', value)} />
+          <ChipGroup title="天赋" values={chips.talents} selected={profile.talents} onToggle={(value) => toggle('talents', value)} />
+          <ChipGroup title="弱点" values={chips.weaknesses} selected={profile.weaknesses} onToggle={(value) => toggle('weaknesses', value)} />
+        </>}
+        <Select label="世界风格" value={profile.world_style} onChange={(value) => set('world_style', value as LifeCreate['world_style'])} options={[['realistic', '现实主义'], ['accelerated', '加速时代'], ['turbulent', '动荡时代'], ['gentle', '温和世界']]} />
+        <Select label="人生难度" value={profile.difficulty} onChange={(value) => set('difficulty', value as LifeCreate['difficulty'])} options={[['easy', '低'], ['normal', '普通'], ['hard', '高']]} />
+        <button className="primary wide" disabled={busy}>{busy ? '创建中...' : '创建对局'}</button>
+      </form>
+    </Panel>
+  );
+}
+
+function RoomLobbyPanel({ room, user, busy, onReady, onLeave }: { room: RoomState; user: UserProfile; busy: boolean; onReady: (name: string, override?: LifeCreate) => void; onLeave: () => void }) {
+  const [charName, setCharName] = useState(user.username);
+  const [copied, setCopied] = useState(false);
+  const inviteUrl = `${window.location.origin}?room=${room.invite_token}`;
+  const myMember = room.members.find((m) => m.user_id === user.id);
+  const opponent = room.members.find((m) => m.user_id !== user.id);
+  const isReady = Boolean(myMember?.is_ready);
+
+  function copyInvite() {
+    navigator.clipboard.writeText(inviteUrl).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }
+
+  return (
+    <Panel eyebrow="联机对战" title="等待对手加入" subtitle="将邀请链接发送给你的对手，双方准备就绪后对战开始。">
+      <div className="room-lobby">
+        <div className="room-invite-row">
+          <input readOnly value={inviteUrl} />
+          <button type="button" onClick={copyInvite}><Copy size={14} />{copied ? '已复制' : '复制'}</button>
+        </div>
+        <div className="room-member-slots">
+          <div className={`room-member-slot${myMember?.is_ready ? ' ready' : ''}`}>
+            <span className="room-avatar">{user.username.slice(0, 1).toUpperCase()}</span>
+            <div>
+              <strong>{user.username}</strong>
+              <span>{myMember?.is_ready ? '已准备' : '未准备'}</span>
+            </div>
+            {myMember?.is_ready && <span className="ready-badge">✓</span>}
+          </div>
+          <div className={`room-member-slot${opponent?.is_ready ? ' ready' : ''} ${!opponent ? 'empty' : ''}`}>
+            {opponent ? (
+              <>
+                <span className="room-avatar">{opponent.username.slice(0, 1).toUpperCase()}</span>
+                <div>
+                  <strong>{opponent.username}</strong>
+                  <span>{opponent.is_ready ? '已准备' : '未准备'}</span>
+                </div>
+                {opponent.is_ready && <span className="ready-badge">✓</span>}
+              </>
+            ) : (
+              <span className="room-waiting-text">等待对手加入...</span>
+            )}
+          </div>
+        </div>
+        {!isReady && (
+          <div className="room-ready-form">
+            <label>角色姓名<input value={charName} onChange={(e) => setCharName(e.target.value)} maxLength={32} /></label>
+            <button className="primary" disabled={busy || !charName.trim()} onClick={() => onReady(charName.trim())}>准备就绪</button>
+          </div>
+        )}
+        {isReady && <p className="room-waiting-text">已准备就绪，等待对手...</p>}
+        <button className="danger" onClick={onLeave} disabled={busy}>离开对局</button>
+      </div>
+    </Panel>
+  );
+}
+
+function RoomGamePanel({ room, user, mySnapshot, opponentSnapshot, busy, onChoice, onCustomCommit, transition, streamStatus, streamBuffer, streamDiffusing }: { room: RoomState; user: UserProfile; mySnapshot: LifeSnapshot | null; opponentSnapshot: PublicLifeSnapshot | null; busy: boolean; onChoice: (choice: Choice, source: HTMLElement | null) => void; onCustomCommit: (choice: Choice, source: HTMLElement | null) => void; transition: ChoiceTransitionView; streamStatus: string; streamBuffer: string; streamDiffusing: boolean }) {
+  const opponentMember = room.members.find((m) => m.user_id !== user.id);
+  const opponentLife = opponentSnapshot?.life ?? (opponentMember?.current_year ? {
+    id: opponentMember.life_id ?? '',
+    profile: { name: opponentMember.character_name ?? opponentMember.username } as LifeCreate,
+    current_year: opponentMember.current_year,
+    age: opponentMember.age ?? 0,
+    is_alive: opponentMember.is_alive ?? true,
+    public_state: opponentMember.public_state ?? {}
+  } : null);
+
+  return (
+    <div className="room-game">
+      <div className="room-my-side">
+        <div className="room-side-header"><span className="room-side-label my">我的人生</span></div>
+        {mySnapshot?.current_turn
+          ? <AnnualChoice turn={mySnapshot.current_turn} life={mySnapshot.life} busy={busy} transition={transition} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} onChoice={onChoice} onParseCustom={async () => ({ accepted: false, reason: '', choice: null })} onCustomCommit={onCustomCommit} onRename={async () => null} onTimeline={() => undefined} />
+          : <div className="room-side-empty">正在生成第一年...</div>
+        }
+      </div>
+      <div className="room-opponent-side">
+        <div className="room-side-header"><span className="room-side-label opponent">对手：{opponentMember?.character_name ?? opponentMember?.username ?? '?'}</span></div>
+        {opponentLife ? (
+          <div className="room-opponent-card paper">
+            <div className="room-opp-status">
+              <span>{opponentLife.current_year} 年 · {opponentLife.age} 岁</span>
+              <span className={`room-status-badge ${opponentLife.is_alive ? 'in_progress' : 'finished'}`}>{opponentLife.is_alive ? '进行中' : '已离世'}</span>
+            </div>
+            {opponentSnapshot?.current_turn && (
+              <div className="room-opp-event">
+                <strong>本年事件</strong>
+                <p>{opponentSnapshot.current_turn.personal_event}</p>
+              </div>
+            )}
+            <div className="opponent-state-bars">
+              {Object.entries(opponentLife.public_state).slice(0, 8).map(([key, value]) => (
+                <div key={key} className="opp-stat-row">
+                  <span>{attrLabels[key] ?? key}</span>
+                  <div className="opp-stat-bar"><div className="opp-stat-fill" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></div>
+                  <span>{value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="room-side-empty">等待对手生成第一年...</div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export default App;

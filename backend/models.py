@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -472,3 +473,50 @@ class LifeReport(BaseModel):
     world_evaluation: str
     epitaph: str
     full_timeline: list[str]
+
+
+# ── Room ──────────────────────────────────────────────────────────────────
+
+
+class RoomMode(str, Enum):
+    identical = "identical"
+    same_world = "same_world"
+
+
+class RoomStatus(str, Enum):
+    waiting = "waiting"
+    in_progress = "in_progress"
+    finished = "finished"
+
+
+class RoomCreate(BaseModel):
+    mode: RoomMode
+    life_create: LifeCreate
+
+
+class RoomReadyPayload(BaseModel):
+    character_name: str = Field(min_length=1, max_length=32)
+    life_create_override: LifeCreate | None = None
+
+
+class RoomMemberInfo(BaseModel):
+    user_id: str
+    username: str
+    life_id: str | None = None
+    character_name: str | None = None
+    is_ready: bool = False
+    current_year: int | None = None
+    age: int | None = None
+    is_alive: bool | None = None
+    public_state: dict | None = None
+
+
+class RoomState(BaseModel):
+    id: str
+    creator_id: str
+    mode: RoomMode
+    status: RoomStatus
+    invite_token: str
+    life_create_data: LifeCreate | None = None
+    members: list[RoomMemberInfo]
+    created_at: str

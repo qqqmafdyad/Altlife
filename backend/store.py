@@ -129,6 +129,25 @@ CREATE TABLE IF NOT EXISTS site_settings (
   value TEXT NOT NULL,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS rooms (
+  id TEXT PRIMARY KEY,
+  creator_id TEXT NOT NULL REFERENCES users(id),
+  mode TEXT NOT NULL DEFAULT 'identical',
+  status TEXT NOT NULL DEFAULT 'waiting',
+  life_create_data TEXT,
+  invite_token TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  life_id TEXT REFERENCES lives(id),
+  character_name TEXT,
+  is_ready INTEGER NOT NULL DEFAULT 0,
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (room_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_room_members_room ON room_members(room_id);
 """
 
 
@@ -1010,3 +1029,98 @@ def _future_letter_row(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["is_delivered"] = bool(data["is_delivered"])
     return data
+
+
+# ── Rooms ──────────────────────────────────────────────────────────────────
+
+
+def create_room(
+    room_id: str,
+    creator_id: str,
+    mode: str,
+    life_create_data_json: str | None,
+    invite_token: str,
+    created_at: str,
+) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO rooms (id, creator_id, mode, status, life_create_data, invite_token, created_at) VALUES (?, ?, ?, 'waiting', ?, ?, ?)",
+            (room_id, creator_id, mode, life_create_data_json, invite_token, created_at),
+        )
+        conn.execute(
+            "INSERT INTO room_members (room_id, user_id, is_ready, joined_at) VALUES (?, ?, 0, ?)",
+            (room_id, creator_id, created_at),
+        )
+
+
+def get_room(room_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_room_by_invite(invite_token: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM rooms WHERE invite_token = ?", (invite_token,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_room_members(room_id: str) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT rm.room_id, rm.user_id, u.username, rm.life_id, rm.character_name,
+                   rm.is_ready, rm.joined_at
+            FROM room_members rm
+            JOIN users u ON u.id = rm.user_id
+            WHERE rm.room_id = ?
+            ORDER BY rm.joined_at ASC
+            """,
+            (room_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def add_room_member(room_id: str, user_id: str, joined_at: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO room_members (room_id, user_id, is_ready, joined_at) VALUES (?, ?, 0, ?)",
+            (room_id, user_id, joined_at),
+        )
+
+
+def set_room_member_ready(
+    room_id: str, user_id: str, life_id: str | None, character_name: str | None
+) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE room_members SET is_ready = 1, life_id = ?, character_name = ? WHERE room_id = ? AND user_id = ?",
+            (life_id, character_name, room_id, user_id),
+        )
+
+
+def set_room_status(room_id: str, status: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE rooms SET status = ? WHERE id = ?", (status, room_id))
+
+
+def set_room_member_life(room_id: str, user_id: str, life_id: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE room_members SET life_id = ? WHERE room_id = ? AND user_id = ?",
+            (life_id, room_id, user_id),
+        )
+
+
+def get_user_active_room(user_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT r.* FROM rooms r
+            JOIN room_members rm ON rm.room_id = r.id
+            WHERE rm.user_id = ? AND r.status != 'finished'
+            ORDER BY r.created_at DESC LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+    return dict(row) if row else None

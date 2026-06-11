@@ -350,3 +350,29 @@ export type LifeReport = {
   epitaph: string;
   full_timeline: string[];
 };
+
+export type RoomMode = 'identical' | 'same_world';
+export type RoomStatus = 'waiting' | 'in_progress' | 'finished';
+
+export type RoomMemberInfo = {
+  user_id: string;
+  username: string;
+  life_id: string | null;
+  character_name: string | null;
+  is_ready: boolean;
+  current_year: number | null;
+  age: number | null;
+  is_alive: boolean | null;
+  public_state: Record<string, number> | null;
+};
+
+export type RoomState = {
+  id: string;
+  creator_id: string;
+  mode: RoomMode;
+  status: RoomStatus;
+  invite_token: string;
+  life_create_data: LifeCreate | null;
+  members: RoomMemberInfo[];
+  created_at: string;
+};

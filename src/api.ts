@@ -1,4 +1,4 @@
-import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, CaptchaData, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SiteSettings, SiteSettingsUpdate, TimelineResponse } from './types';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, CaptchaData, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, RoomMode, RoomState, SiteSettings, SiteSettingsUpdate, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -312,4 +312,28 @@ export function getSharedTimeline(token: string) {
 
 export function getSharedReport(token: string) {
   return publicRequest<LifeReport>(`/api/share/${token}/report`);
+}
+
+export function createRoom(mode: RoomMode, lifeCreate: LifeCreate) {
+  return request<RoomState>('/api/rooms', { method: 'POST', body: JSON.stringify({ mode, life_create: lifeCreate }) });
+}
+
+export function getActiveRoom() {
+  return request<RoomState | null>('/api/rooms/active');
+}
+
+export function getRoom(roomId: string) {
+  return request<RoomState>(`/api/rooms/${roomId}`);
+}
+
+export function joinRoom(inviteToken: string) {
+  return request<RoomState>(`/api/rooms/join/${inviteToken}`, { method: 'POST' });
+}
+
+export function setRoomReady(roomId: string, payload: { character_name: string; life_create_override?: LifeCreate }) {
+  return request<RoomState>(`/api/rooms/${roomId}/ready`, { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export function leaveRoom(roomId: string) {
+  return request<{ ok: boolean }>(`/api/rooms/${roomId}/leave`, { method: 'POST' });
 }
