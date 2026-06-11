@@ -270,7 +270,7 @@ function App() {
   }
 
   useEffect(() => {
-    if (!activeRoom || activeRoom.status !== 'in_progress') {
+    if (!activeRoom || activeRoom.status === 'finished') {
       if (roomWsRef.current) {
         roomWsRef.current.close();
         roomWsRef.current = null;
