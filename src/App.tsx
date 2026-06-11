@@ -297,6 +297,14 @@ function App() {
     };
   }, [activeRoom?.id, activeRoom?.status, sessionToken]);
 
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'in_progress' || !user) return;
+    const myMember = activeRoom.members.find(m => m.user_id === user.id);
+    if (!myMember?.life_id) return;
+    if (snapshot?.life.id === myMember.life_id) return;
+    getLife(myMember.life_id).then(snap => absorbSnapshot(snap)).catch(() => {});
+  }, [activeRoom?.status, activeRoom?.id, snapshot?.life.id, user?.id]);
+
   function streamHandlers() {
     return {
       onStatus: setStreamStatus,
@@ -691,7 +699,16 @@ function App() {
   async function onRoomReady(characterName: string, lifeCreateOverride?: LifeCreate) {
     if (!activeRoom) return;
     const result = await guarded(() => setRoomReady(activeRoom.id, { character_name: characterName, life_create_override: lifeCreateOverride }));
-    if (result) setActiveRoom(result);
+    if (result) {
+      setActiveRoom(result);
+      if (result.status === 'in_progress') {
+        const myMember = result.members.find(m => m.user_id === user!.id);
+        if (myMember?.life_id) {
+          const lifeSnap = await guarded(() => getLife(myMember.life_id!));
+          if (lifeSnap) absorbSnapshot(lifeSnap);
+        }
+      }
+    }
   }
 
   async function onRoomLeave() {
