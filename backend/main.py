@@ -14,9 +14,9 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 
-from . import llm, store
+from . import captcha as captcha_mod, email_service, llm, store
 from .model_config import DEFAULT_MODEL_TIER, HIGH_TIER_DAILY_LIMIT, MODEL_TIERS, ModelTier, is_quota_model_tier, normalize_model_tier, visible_model_tiers
 from .models import (
     AdminLifeSummary,
@@ -29,6 +29,8 @@ from .models import (
     AdminUserUpdate,
     AnnualTurn,
     AuthResponse,
+    BindEmailRequest,
+    CaptchaResponse,
     Choice,
     ChoiceSubmit,
     CustomChoiceCommit,
@@ -41,6 +43,7 @@ from .models import (
     LifeShareInfo,
     LifeSnapshot,
     LifeSummary,
+    MeStats,
     ModelTierRequest,
     ModelTierStatus,
     PublicAnnualTurn,
@@ -49,8 +52,12 @@ from .models import (
     PublicTimelineResponse,
     RenameRequest,
     RenameResult,
+    ResendActivation,
     SealedFutureLetterNotice,
+    SiteSettingsResponse,
+    SiteSettingsUpdate,
     TimelineResponse,
+    UpdateUsernameRequest,
     UserLogin,
     UserProfile,
     UserRegister,
@@ -106,10 +113,13 @@ def user_profile(user: dict) -> UserProfile:
     return UserProfile(
         id=user["id"],
         username=user["username"],
+        email=user.get("email"),
         created_at=user["created_at"],
         is_admin=bool(user.get("is_admin")),
         beta_enabled=bool(user.get("beta_enabled")),
         is_banned=bool(user.get("is_banned")),
+        is_active=bool(user.get("is_active", 1)),
+        is_guest=bool(user.get("is_guest", 0)),
     )
 
 
@@ -143,6 +153,25 @@ def set_session_cookie(response: Response, user_id: str) -> str:
         secure=_COOKIE_SECURE,
     )
     return session_id
+
+
+def _bearer(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    scheme, _, token = authorization.partition(" ")
+    return token if scheme.lower() == "bearer" and token else None
+
+
+def _migrate_guest(session_id: str | None, real_user_id: str) -> None:
+    if not session_id:
+        return
+    guest = store.get_session_user(session_id, now_iso())
+    if not guest or not bool(guest.get("is_guest", 0)):
+        return
+    if guest["id"] == real_user_id:
+        return
+    store.reassign_lives(guest["id"], real_user_id)
+    store.delete_guest_user(guest["id"])
 
 
 def require_user(
@@ -212,9 +241,15 @@ def today_key() -> str:
     return datetime.now(UTC).date().isoformat()
 
 
+def _user_is_activated(user: dict) -> bool:
+    return bool(user.get("is_active", 1)) and bool(user.get("email"))
+
+
 def model_tier_status(user: dict, effective_tier: ModelTier | None = None) -> ModelTierStatus:
     beta_enabled = bool(user.get("beta_enabled"))
     enabled_tiers = [item["tier"] for item in store.list_model_configs(visible_model_tiers(beta_enabled)) if item.get("enabled")]
+    if not _user_is_activated(user):
+        enabled_tiers = [t for t in enabled_tiers if t == "low"]
     selected = normalize_model_tier(store.get_model_preference(user["id"]), beta_enabled=beta_enabled)
     if selected not in enabled_tiers:
         selected = DEFAULT_MODEL_TIER if DEFAULT_MODEL_TIER in enabled_tiers else (enabled_tiers[0] if enabled_tiers else DEFAULT_MODEL_TIER)
@@ -257,6 +292,8 @@ def usage_context(user: dict, request_type: str) -> dict[str, str]:
 def consume_model_tier(user: dict) -> ModelTier:
     beta_enabled = bool(user.get("beta_enabled"))
     enabled_tiers = [item["tier"] for item in store.list_model_configs(visible_model_tiers(beta_enabled)) if item.get("enabled")]
+    if not _user_is_activated(user):
+        enabled_tiers = [t for t in enabled_tiers if t == "low"]
     selected = normalize_model_tier(store.get_model_preference(user["id"]), beta_enabled=beta_enabled)
     if selected not in enabled_tiers:
         selected = DEFAULT_MODEL_TIER if DEFAULT_MODEL_TIER in enabled_tiers else (enabled_tiers[0] if enabled_tiers else DEFAULT_MODEL_TIER)
@@ -537,30 +574,136 @@ async def rename_life_snapshot(life_id: str, body: RenameRequest, user: dict) ->
     return RenameResult(approved=bool(approval.get("approved")), reason=str(approval.get("reason") or "这次改名没有通过。"), snapshot=snapshot)
 
 
-@app.post("/api/auth/register", response_model=AuthResponse)
-def register(body: UserRegister, response: Response) -> AuthResponse:
-    username = body.username.strip().lower()
-    if store.get_user_by_username(username):
-        raise HTTPException(status_code=409, detail="Username already exists")
-    user = {"id": secrets.token_urlsafe(16), "username": username, "password_hash": hash_password(body.password)}
-    try:
-        store.create_user(user)
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=409, detail="Username already exists") from None
-    saved = store.get_user(user["id"])
+@app.get("/api/auth/captcha", response_model=CaptchaResponse)
+def get_captcha() -> CaptchaResponse:
+    captcha_id, image = captcha_mod.generate_captcha()
+    return CaptchaResponse(captcha_id=captcha_id, image=image)
+
+
+@app.post("/api/auth/guest", response_model=AuthResponse)
+def guest_login(response: Response) -> AuthResponse:
+    rand = secrets.token_urlsafe(8)
+    user_dict = {
+        "id": secrets.token_urlsafe(16),
+        "username": f"guest_{rand}",
+        "password_hash": secrets.token_urlsafe(32),
+        "email": None,
+        "is_active": True,
+        "is_guest": True,
+    }
+    store.create_user(user_dict)
+    saved = store.get_user(user_dict["id"])
     if not saved:
-        raise HTTPException(status_code=500, detail="User creation failed")
+        raise HTTPException(status_code=500, detail="Guest creation failed")
     session_token = set_session_cookie(response, saved["id"])
     return AuthResponse(user=user_profile(saved), session_token=session_token)
 
 
+@app.post("/api/auth/register", response_model=AuthResponse)
+def register(
+    body: UserRegister,
+    response: Response,
+    altlife_session: str | None = Cookie(default=None),
+    authorization: str | None = Header(default=None),
+) -> AuthResponse:
+    config = email_service.get_email_config()
+    if not store.verify_captcha(body.captcha_id, body.captcha_answer, now_iso()):
+        raise HTTPException(status_code=400, detail="验证码错误或已过期")
+    email = body.email.strip().lower()
+    allowed_domains = [d.strip() for d in config.get("allowed_email_domains", "qq.com,gmail.com").split(",") if d.strip()]
+    if allowed_domains:
+        domain = email.rsplit("@", 1)[-1] if "@" in email else ""
+        if domain not in allowed_domains:
+            raise HTTPException(status_code=400, detail=f"仅支持以下邮箱：{', '.join(allowed_domains)}")
+    if store.get_user_by_email(email):
+        raise HTTPException(status_code=409, detail="该邮箱已被注册")
+    username = body.username.strip().lower()
+    if store.get_user_by_username(username):
+        raise HTTPException(status_code=409, detail="用户名已存在")
+    activation_required = config.get("activation_required", "true").lower() in ("1", "true", "yes")
+    user_dict = {
+        "id": secrets.token_urlsafe(16),
+        "username": username,
+        "password_hash": hash_password(body.password),
+        "email": email,
+        "is_active": not activation_required,
+        "is_guest": False,
+    }
+    try:
+        store.create_user(user_dict)
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="用户名已存在") from None
+    saved = store.get_user(user_dict["id"])
+    if not saved:
+        raise HTTPException(status_code=500, detail="User creation failed")
+    if activation_required:
+        _send_activation(saved, config)
+    _migrate_guest(altlife_session or _bearer(authorization), saved["id"])
+    session_token = set_session_cookie(response, saved["id"])
+    return AuthResponse(user=user_profile(saved), session_token=session_token, activation_required=activation_required)
+
+
+def _send_activation(user: dict, config: dict[str, str]) -> None:
+    token = secrets.token_urlsafe(32)
+    expires_at = (datetime.now(UTC) + timedelta(hours=24)).isoformat()
+    store.delete_activation_tokens_for_user(user["id"])
+    store.create_activation_token(token, user["id"], expires_at)
+    base_url = config.get("site_base_url", "https://altlife.top:14719").rstrip("/")
+    activation_url = f"{base_url}/api/auth/activate/{token}"
+    email_service.send_activation_email(user["email"], user["username"], activation_url)
+
+
+@app.get("/api/auth/activate/{token}", response_model=None)
+def activate_account(token: str) -> RedirectResponse | HTMLResponse:
+    row = store.get_activation_token(token, now_iso())
+    if not row:
+        return HTMLResponse(_activation_error_html(), status_code=400)
+    store.set_user_active(row["user_id"])
+    store.delete_activation_tokens_for_user(row["user_id"])
+    config = email_service.get_email_config()
+    base_url = config.get("site_base_url", "https://altlife.top:14719").rstrip("/")
+    return RedirectResponse(f"{base_url}?activated=1", status_code=302)
+
+
+def _activation_error_html() -> str:
+    return """\
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>AltLife - 激活失败</title></head>
+<body style="margin:0;padding:60px 20px;background:#111315;font-family:Georgia,'Noto Serif SC',serif;color:#d9cdae;text-align:center;">
+<h1 style="color:#f2ead8;letter-spacing:2px;">AltLife</h1>
+<p style="font-size:16px;color:#a89b84;margin:24px 0;">激活链接无效或已过期。</p>
+<p style="font-size:14px;color:#6b6156;">请返回网站重新发送激活邮件。</p>
+</body></html>"""
+
+
+@app.post("/api/auth/resend-activation")
+def resend_activation(body: ResendActivation) -> dict[str, bool]:
+    email = body.email.strip().lower()
+    user = store.get_user_by_email(email)
+    if user and not bool(user.get("is_active", 1)):
+        config = email_service.get_email_config()
+        _send_activation(user, config)
+    return {"ok": True}
+
+
 @app.post("/api/auth/login", response_model=AuthResponse)
-def login(body: UserLogin, response: Response) -> AuthResponse:
-    user = store.get_user_by_username(body.username.strip().lower())
+def login(
+    body: UserLogin,
+    response: Response,
+    altlife_session: str | None = Cookie(default=None),
+    authorization: str | None = Header(default=None),
+) -> AuthResponse:
+    identifier = body.identifier.strip().lower()
+    if "@" in identifier:
+        user = store.get_user_by_email(identifier)
+    else:
+        user = store.get_user_by_username(identifier)
     if not user or not verify_password(body.password, user["password_hash"]):
-        raise HTTPException(status_code=401, detail="Invalid username or password")
+        raise HTTPException(status_code=401, detail="用户名/邮箱或密码错误")
     if bool(user.get("is_banned")):
         raise HTTPException(status_code=403, detail="User is banned")
+    _migrate_guest(altlife_session or _bearer(authorization), user["id"])
     session_token = set_session_cookie(response, user["id"])
     return AuthResponse(user=user_profile(user), session_token=session_token)
 
@@ -585,6 +728,58 @@ def logout(
 @app.get("/api/auth/me", response_model=AuthResponse)
 def me(user: dict = Depends(require_user)) -> AuthResponse:
     return AuthResponse(user=user_profile(user))
+
+
+@app.post("/api/me/bind-email", response_model=AuthResponse)
+def bind_email(body: BindEmailRequest, user: dict = Depends(require_user)) -> AuthResponse:
+    config = email_service.get_email_config()
+    if not store.verify_captcha(body.captcha_id, body.captcha_answer, now_iso()):
+        raise HTTPException(status_code=400, detail="验证码错误或已过期")
+    email = body.email.strip().lower()
+    allowed_domains = [d.strip() for d in config.get("allowed_email_domains", "qq.com,gmail.com").split(",") if d.strip()]
+    if allowed_domains:
+        domain = email.rsplit("@", 1)[-1] if "@" in email else ""
+        if domain not in allowed_domains:
+            raise HTTPException(status_code=400, detail=f"仅支持以下邮箱：{', '.join(allowed_domains)}")
+    existing = store.get_user_by_email(email)
+    if existing and existing["id"] != user["id"]:
+        raise HTTPException(status_code=409, detail="该邮箱已被其他账户使用")
+    is_change = bool(user.get("email")) and user.get("email", "").lower() != email
+    store.set_user_email(user["id"], email)
+    if is_change:
+        store.set_user_inactive(user["id"])
+        _send_activation(store.get_user(user["id"]) or user, config)
+    updated = store.get_user(user["id"])
+    return AuthResponse(user=user_profile(updated or user))
+
+
+@app.get("/api/me/stats", response_model=MeStats)
+def me_stats(user: dict = Depends(require_user)) -> MeStats:
+    lives_count = store.count_user_lives(user["id"])
+    high_daily_limit_value = user.get("high_daily_limit")
+    high_daily_limit = HIGH_TIER_DAILY_LIMIT if high_daily_limit_value is None else int(high_daily_limit_value)
+    high_used_today = store.get_high_model_usage(user["id"], today_key())
+    return MeStats(
+        lives_count=lives_count,
+        high_used_today=high_used_today,
+        high_daily_limit=high_daily_limit,
+        created_at=user["created_at"],
+        is_active=bool(user.get("is_active", 1)),
+        email=user.get("email"),
+    )
+
+
+@app.patch("/api/me/username", response_model=AuthResponse)
+def update_username(body: UpdateUsernameRequest, user: dict = Depends(require_user)) -> AuthResponse:
+    new_username = body.username.strip().lower()
+    if store.get_user_by_username(new_username):
+        raise HTTPException(status_code=409, detail="用户名已存在")
+    try:
+        store.set_user_username(user["id"], new_username)
+    except Exception:
+        raise HTTPException(status_code=409, detail="用户名已存在") from None
+    updated = store.get_user(user["id"])
+    return AuthResponse(user=user_profile(updated or user))
 
 
 @app.get("/api/me/lives", response_model=list[LifeSummary])
@@ -765,6 +960,29 @@ def update_admin_model(tier: ModelTier, body: AdminModelConfigUpdate, _: dict = 
             updates[key] = value or None
     updated = store.upsert_model_config(tier, updates)
     return admin_model_config(updated)
+
+
+@app.get("/api/admin/settings", response_model=SiteSettingsResponse)
+def admin_get_settings(_: dict = Depends(require_admin)) -> SiteSettingsResponse:
+    config = email_service.get_email_config()
+    return SiteSettingsResponse(
+        allowed_email_domains=config.get("allowed_email_domains", "qq.com,gmail.com"),
+        activation_required=config.get("activation_required", "true"),
+        email_from=config.get("email_from", "register@altlife.top"),
+        email_from_name=config.get("email_from_name", "AltLife"),
+        site_base_url=config.get("site_base_url", "https://altlife.top"),
+    )
+
+
+@app.patch("/api/admin/settings", response_model=SiteSettingsResponse)
+def admin_update_settings(body: SiteSettingsUpdate, _: dict = Depends(require_admin)) -> SiteSettingsResponse:
+    updates = body.model_dump(exclude_unset=True)
+    for key in list(updates):
+        if isinstance(updates[key], str):
+            updates[key] = updates[key].strip()
+    if updates:
+        store.set_site_settings(updates)
+    return admin_get_settings(_)
 
 
 @app.get("/api/me/model-tier", response_model=ModelTierStatus)

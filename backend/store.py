@@ -12,9 +12,12 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  email TEXT,
   is_admin INTEGER NOT NULL DEFAULT 0,
   beta_enabled INTEGER NOT NULL DEFAULT 0,
   is_banned INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  is_guest INTEGER NOT NULL DEFAULT 0,
   high_daily_limit INTEGER NOT NULL DEFAULT 20,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
@@ -109,6 +112,23 @@ CREATE TABLE IF NOT EXISTS future_letters (
   FOREIGN KEY(life_id) REFERENCES lives(id),
   FOREIGN KEY(user_id) REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS activation_tokens (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS captcha_challenges (
+  id TEXT PRIMARY KEY,
+  answer TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS site_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 
@@ -136,6 +156,12 @@ def init_db() -> None:
             conn.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0")
         if "high_daily_limit" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN high_daily_limit INTEGER NOT NULL DEFAULT 20")
+        if "email" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+        if "is_active" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+        if "is_guest" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0")
         model_config_columns = {row["name"] for row in conn.execute("PRAGMA table_info(model_configs)").fetchall()}
         if "input_cost_per_million" not in model_config_columns:
             conn.execute("ALTER TABLE model_configs ADD COLUMN input_cost_per_million REAL NOT NULL DEFAULT 0")
@@ -151,8 +177,15 @@ def init_db() -> None:
 def create_user(user: dict[str, Any]) -> None:
     with connect() as conn:
         conn.execute(
-            "INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)",
-            (user["id"], user["username"], user["password_hash"]),
+            "INSERT INTO users (id, username, password_hash, email, is_active, is_guest) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                user["id"],
+                user["username"],
+                user["password_hash"],
+                user.get("email"),
+                1 if user.get("is_active", True) else 0,
+                1 if user.get("is_guest", False) else 0,
+            ),
         )
 
 
@@ -166,6 +199,121 @@ def get_user_by_username(username: str) -> dict[str, Any] | None:
     with connect() as conn:
         row = conn.execute("SELECT * FROM users WHERE lower(username) = lower(?)", (username,)).fetchone()
     return dict(row) if row else None
+
+
+def get_user_by_email(email: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM users WHERE lower(email) = lower(?)", (email,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_user_active(user_id: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE users SET is_active = 1 WHERE id = ?", (user_id,))
+
+
+def set_user_inactive(user_id: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
+
+
+def set_user_email(user_id: str, email: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE users SET email = ? WHERE id = ?", (email, user_id))
+
+
+def set_user_username(user_id: str, username: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE users SET username = ? WHERE id = ?", (username, user_id))
+
+
+def count_user_lives(user_id: str) -> int:
+    with connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM lives WHERE user_id = ? AND archived_at IS NULL", (user_id,)).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def reassign_lives(from_user_id: str, to_user_id: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE lives SET user_id = ? WHERE user_id = ?", (to_user_id, from_user_id))
+        conn.execute("UPDATE life_shares SET user_id = ? WHERE user_id = ?", (to_user_id, from_user_id))
+        conn.execute("UPDATE future_letters SET user_id = ? WHERE user_id = ?", (to_user_id, from_user_id))
+
+
+def delete_guest_user(user_id: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM model_preferences WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM model_usage WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM model_usage_events WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ? AND is_guest = 1", (user_id,))
+
+
+def create_activation_token(token: str, user_id: str, expires_at: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO activation_tokens (token, user_id, expires_at) VALUES (?, ?, ?)",
+            (token, user_id, expires_at),
+        )
+
+
+def get_activation_token(token: str, now: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM activation_tokens WHERE token = ? AND expires_at > ?",
+            (token, now),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_activation_tokens_for_user(user_id: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM activation_tokens WHERE user_id = ?", (user_id,))
+
+
+def create_captcha(captcha_id: str, answer: str, expires_at: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO captcha_challenges (id, answer, expires_at) VALUES (?, ?, ?)",
+            (captcha_id, answer, expires_at),
+        )
+
+
+def verify_captcha(captcha_id: str, answer: str, now: str) -> bool:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT answer FROM captcha_challenges WHERE id = ? AND expires_at > ?",
+            (captcha_id, now),
+        ).fetchone()
+        conn.execute("DELETE FROM captcha_challenges WHERE id = ?", (captcha_id,))
+        if not row:
+            return False
+        return row["answer"].lower() == answer.strip().lower()
+
+
+def cleanup_expired_captchas(now: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM captcha_challenges WHERE expires_at <= ?", (now,))
+
+
+def get_site_settings() -> dict[str, str]:
+    with connect() as conn:
+        rows = conn.execute("SELECT key, value FROM site_settings").fetchall()
+    return {row["key"]: row["value"] for row in rows}
+
+
+def set_site_settings(updates: dict[str, str]) -> dict[str, str]:
+    with connect() as conn:
+        for key, value in updates.items():
+            conn.execute(
+                """
+                INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+                """,
+                (key, value),
+            )
+        rows = conn.execute("SELECT key, value FROM site_settings").fetchall()
+    return {row["key"]: row["value"] for row in rows}
 
 
 def save_session(session_id: str, user_id: str, expires_at: str) -> None:
@@ -341,11 +489,11 @@ def list_admin_users(usage_date: str) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.high_daily_limit, COALESCE(model_usage.high_count, 0) AS high_used_today, COUNT(lives.id) AS lives_count
+            SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.is_guest, users.high_daily_limit, COALESCE(model_usage.high_count, 0) AS high_used_today, COUNT(lives.id) AS lives_count
             FROM users
             LEFT JOIN lives ON lives.user_id = users.id
             LEFT JOIN model_usage ON model_usage.user_id = users.id AND model_usage.usage_date = ?
-            GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.high_daily_limit, model_usage.high_count
+            GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.is_guest, users.high_daily_limit, model_usage.high_count
             ORDER BY users.created_at DESC
             """,
             (usage_date,),
@@ -415,6 +563,7 @@ def admin_delete_user(user_id: str) -> bool:
         for life_row in life_rows:
             delete_life(life_row["id"], conn=conn)
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM activation_tokens WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM model_preferences WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM model_usage WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM model_usage_events WHERE user_id = ?", (user_id,))
@@ -463,12 +612,12 @@ def _delete_life_impl(life_id: str, conn: sqlite3.Connection) -> bool:
 def _admin_user_row(conn: sqlite3.Connection, user_id: str, usage_date: str) -> sqlite3.Row | None:
     return conn.execute(
         """
-        SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.high_daily_limit, COALESCE(model_usage.high_count, 0) AS high_used_today, COUNT(lives.id) AS lives_count
+        SELECT users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.is_guest, users.high_daily_limit, COALESCE(model_usage.high_count, 0) AS high_used_today, COUNT(lives.id) AS lives_count
         FROM users
         LEFT JOIN lives ON lives.user_id = users.id
         LEFT JOIN model_usage ON model_usage.user_id = users.id AND model_usage.usage_date = ?
         WHERE users.id = ?
-        GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.high_daily_limit, model_usage.high_count
+        GROUP BY users.id, users.username, users.created_at, users.is_admin, users.beta_enabled, users.is_banned, users.is_guest, users.high_daily_limit, model_usage.high_count
         """,
         (usage_date, user_id),
     ).fetchone()
@@ -481,6 +630,7 @@ def _coerce_admin_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
     user["is_admin"] = bool(user["is_admin"])
     user["beta_enabled"] = bool(user["beta_enabled"])
     user["is_banned"] = bool(user["is_banned"])
+    user["is_guest"] = bool(user.get("is_guest", 0))
     user["lives_count"] = int(user["lives_count"])
     user["high_daily_limit"] = int(user["high_daily_limit"])
     user["high_used_today"] = int(user["high_used_today"])

@@ -62,25 +62,76 @@ class LifeCreate(BaseModel):
 class UserRegister(BaseModel):
     username: str = Field(min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_\-一-鿿]+$")
     password: str = Field(min_length=8, max_length=128)
+    email: str = Field(min_length=5, max_length=254)
+    captcha_id: str = Field(min_length=1, max_length=64)
+    captcha_answer: str = Field(min_length=1, max_length=16)
 
 
 class UserLogin(BaseModel):
-    username: str = Field(min_length=1, max_length=32)
+    identifier: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=128)
 
 
 class UserProfile(BaseModel):
     id: str
     username: str
+    email: str | None = None
     created_at: str
     is_admin: bool = False
     beta_enabled: bool = False
     is_banned: bool = False
+    is_active: bool = True
+    is_guest: bool = False
 
 
 class AuthResponse(BaseModel):
     user: UserProfile
     session_token: str | None = None
+    activation_required: bool = False
+
+
+class BindEmailRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    captcha_id: str = Field(min_length=1, max_length=64)
+    captcha_answer: str = Field(min_length=1, max_length=16)
+
+
+class UpdateUsernameRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_\-一-鿿]+$")
+
+
+class MeStats(BaseModel):
+    lives_count: int = 0
+    high_used_today: int = 0
+    high_daily_limit: int = 0
+    created_at: str
+    is_active: bool = True
+    email: str | None = None
+
+
+class CaptchaResponse(BaseModel):
+    captcha_id: str
+    image: str
+
+
+class ResendActivation(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+
+
+class SiteSettingsResponse(BaseModel):
+    allowed_email_domains: str = "qq.com,gmail.com"
+    activation_required: str = "true"
+    email_from: str = "register@altlife.top"
+    email_from_name: str = "AltLife"
+    site_base_url: str = "https://altlife.top:14719"
+
+
+class SiteSettingsUpdate(BaseModel):
+    allowed_email_domains: str | None = None
+    activation_required: str | None = None
+    email_from: str | None = None
+    email_from_name: str | None = None
+    site_base_url: str | None = None
 
 
 class AdminUser(BaseModel):
@@ -90,6 +141,7 @@ class AdminUser(BaseModel):
     is_admin: bool = False
     beta_enabled: bool = False
     is_banned: bool = False
+    is_guest: bool = False
     lives_count: int = 0
     high_daily_limit: int
     high_used_today: int

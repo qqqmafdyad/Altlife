@@ -1,4 +1,4 @@
-import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, TimelineResponse } from './types';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, CaptchaData, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SiteSettings, SiteSettingsUpdate, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -92,12 +92,32 @@ async function streamRequest<T>(path: string, init: RequestInit, handlers: Strea
   return finalPayload;
 }
 
-export function register(username: string, password: string) {
-  return request<AuthResponse>('/api/auth/register', { method: 'POST', body: JSON.stringify({ username, password }) });
+export function getCaptcha() {
+  return request<CaptchaData>('/api/auth/captcha');
 }
 
-export function login(username: string, password: string) {
-  return request<AuthResponse>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+export function register(username: string, password: string, email: string, captcha_id: string, captcha_answer: string) {
+  return request<AuthResponse>('/api/auth/register', { method: 'POST', body: JSON.stringify({ username, password, email, captcha_id, captcha_answer }) });
+}
+
+export function login(identifier: string, password: string) {
+  return request<AuthResponse>('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier, password }) });
+}
+
+export function resendActivation(email: string) {
+  return request<{ ok: boolean }>('/api/auth/resend-activation', { method: 'POST', body: JSON.stringify({ email }) });
+}
+
+export function guestLogin() {
+  return request<AuthResponse>('/api/auth/guest', { method: 'POST' });
+}
+
+export function getMyStats() {
+  return request<MeStats>('/api/me/stats');
+}
+
+export function updateUsername(username: string) {
+  return request<AuthResponse>('/api/me/username', { method: 'PATCH', body: JSON.stringify({ username }) });
 }
 
 export function logout() {
@@ -106,6 +126,10 @@ export function logout() {
 
 export function getMe() {
   return request<AuthResponse>('/api/auth/me');
+}
+
+export function bindEmail(email: string, captcha_id: string, captcha_answer: string) {
+  return request<AuthResponse>('/api/me/bind-email', { method: 'POST', body: JSON.stringify({ email, captcha_id, captcha_answer }) });
 }
 
 export function listMyLives() {
@@ -179,6 +203,17 @@ export function getAdminModelUsage() {
 
 export function updateAdminModel(tier: ModelTier, payload: AdminModelConfigUpdate) {
   return request<AdminModelConfig>(`/api/admin/models/${tier}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function getAdminSettings() {
+  return request<SiteSettings>('/api/admin/settings');
+}
+
+export function updateAdminSettings(payload: SiteSettingsUpdate) {
+  return request<SiteSettings>('/api/admin/settings', {
     method: 'PATCH',
     body: JSON.stringify(payload)
   });

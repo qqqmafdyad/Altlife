@@ -255,6 +255,16 @@ nav {
   border-radius: 6px;
 }
 
+.success-banner {
+  max-width: 1380px;
+  margin: 0 auto 14px;
+  padding: 12px 16px;
+  background: #d4edda;
+  color: #155724;
+  border: 1px solid #9ec5a7;
+  border-radius: 6px;
+}
+
 .model-switcher {
   max-width: 1380px;
   margin: 0 auto 14px;
@@ -337,6 +347,59 @@ nav {
   background: #20242a;
   border-color: #20242a;
   color: #fff8e8;
+}
+
+.captcha-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.captcha-row img {
+  height: 48px;
+  border-radius: 4px;
+  border: 1px solid #cbbf9f;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+
+.captcha-row img:hover {
+  opacity: 0.75;
+}
+
+.captcha-row input {
+  flex: 1;
+}
+
+.activation-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 0;
+  color: #5a513f;
+}
+
+.activation-info strong {
+  color: #c7ad7d;
+  font-size: 1.05em;
+}
+
+.activation-info svg {
+  color: #c7ad7d;
+  margin-bottom: 8px;
+}
+
+.activation-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.activation-actions button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .create-layout {
@@ -1318,6 +1381,24 @@ button.danger:hover {
   gap: 18px;
 }
 
+.admin-settings-form {
+  display: grid;
+  gap: 16px;
+  max-width: 520px;
+}
+
+.admin-settings-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  color: #7a7060;
+}
+
+.admin-settings-form small {
+  font-size: 0.78rem;
+  color: #9a8e7e;
+}
+
 .admin-usage {
   display: grid;
   gap: 16px;
@@ -1328,6 +1409,176 @@ button.danger:hover {
   grid-template-columns: repeat(5, minmax(120px, 1fr));
   gap: 10px;
 }
+
+/* Info banner (non-blocking notification) */
+.info-banner {
+  max-width: 1380px;
+  margin: 0 auto 14px;
+  padding: 10px 14px;
+  background: #2c2a1e;
+  color: #d4bf8a;
+  border: 1px solid #5a4f2a;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.info-banner .inline-link {
+  background: none;
+  border: none;
+  color: #c9aa5e;
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+/* Brand user row with account icon */
+.brand-user {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #8c7e6a;
+  line-height: 1.4;
+}
+.account-icon-btn {
+  background: none;
+  border: none;
+  color: #8c7e6a;
+  cursor: pointer;
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  opacity: 0.7;
+  transition: opacity 0.15s;
+}
+.account-icon-btn:hover {
+  opacity: 1;
+  color: #c9aa5e;
+}
+
+/* Landing panel */
+.landing-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+.landing-guest-note {
+  font-size: 12px;
+  color: #7c6b51;
+  margin: 0;
+  text-align: center;
+}
+
+/* Guest link in AuthPanel */
+.guest-link {
+  background: none;
+  border: none;
+  color: #8c7e6a;
+  cursor: pointer;
+  font-size: 12px;
+  text-align: center;
+  padding: 4px 0;
+  text-decoration: underline;
+  opacity: 0.8;
+}
+.guest-link:hover { opacity: 1; color: #c9aa5e; }
+
+/* Modal overlay */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 16px;
+}
+.modal-box {
+  background: #f5efdf;
+  border: 1px solid #c5a86e;
+  border-radius: 8px;
+  padding: 28px 28px 24px;
+  max-width: 420px;
+  width: 100%;
+  position: relative;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.modal-box.account-modal {
+  max-width: 480px;
+}
+.modal-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #7c6b51;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+}
+.modal-close:hover { color: #2e2a22; }
+.modal-header {
+  text-align: center;
+  margin-bottom: 20px;
+  color: #5a4530;
+}
+.modal-header svg { margin-bottom: 8px; }
+.modal-header h2 {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0 0 6px;
+  color: #2e2a22;
+}
+.modal-header p {
+  font-size: 13px;
+  color: #7c6b51;
+  margin: 0;
+}
+.modal-tabs {
+  display: flex;
+  border-bottom: 1px solid #d2c4a9;
+  margin-bottom: 18px;
+}
+.modal-tabs button {
+  flex: 1;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 8px;
+  font-size: 13px;
+  color: #7c6b51;
+  cursor: pointer;
+  margin-bottom: -1px;
+}
+.modal-tabs button.active {
+  color: #2e2a22;
+  border-bottom-color: #866f4e;
+  font-weight: 700;
+}
+
+/* Account modal sections */
+.account-section { padding-top: 4px; }
+.account-email-row { margin-top: 12px; }
+.account-label { font-size: 12px; color: #7c6b51; font-weight: 700; display: block; margin-bottom: 6px; }
+.account-email-display { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.account-email-display span { font-size: 13px; color: #2e2a22; }
+.badge-warning { font-size: 11px; background: #f5d675; color: #7a5800; padding: 2px 6px; border-radius: 3px; }
+.section-divider { border: none; border-top: 1px solid #d2c4a9; margin: 16px 0; }
+.form-note { font-size: 12px; color: #8c7e6a; }
+
+/* Stats tab */
+.account-stats { display: flex; flex-direction: column; gap: 10px; }
+.stat-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #e6d9c0; font-size: 13px; color: #5a4530; }
+.stat-row strong { color: #2e2a22; }
+.muted { color: #8c7e6a; font-size: 13px; }
 
 .admin-usage-metric {
   padding: 12px;

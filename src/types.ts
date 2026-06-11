@@ -5,15 +5,49 @@ export type ModelTier = 'low' | 'mid' | 'high' | 'diffusion' | 'ultra' | 'router
 export type UserProfile = {
   id: string;
   username: string;
+  email?: string | null;
   created_at: string;
   is_admin: boolean;
   beta_enabled: boolean;
   is_banned: boolean;
+  is_active: boolean;
+  is_guest: boolean;
 };
 
 export type AuthResponse = {
   user: UserProfile;
   session_token?: string | null;
+  activation_required?: boolean;
+};
+
+export type CaptchaData = {
+  captcha_id: string;
+  image: string;
+};
+
+export type MeStats = {
+  lives_count: number;
+  high_used_today: number;
+  high_daily_limit: number;
+  created_at: string;
+  is_active: boolean;
+  email: string | null;
+};
+
+export type SiteSettings = {
+  allowed_email_domains: string;
+  activation_required: string;
+  email_from: string;
+  email_from_name: string;
+  site_base_url: string;
+};
+
+export type SiteSettingsUpdate = {
+  allowed_email_domains?: string;
+  activation_required?: string;
+  email_from?: string;
+  email_from_name?: string;
+  site_base_url?: string;
 };
 
 export type AdminUser = {
@@ -23,6 +57,7 @@ export type AdminUser = {
   is_admin: boolean;
   beta_enabled: boolean;
   is_banned: boolean;
+  is_guest: boolean;
   lives_count: number;
   high_daily_limit: number;
   high_used_today: number;

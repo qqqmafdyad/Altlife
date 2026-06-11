@@ -1,7 +1,7 @@
-import { CSSProperties, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, X } from 'lucide-react';
-import { archiveAdminLife, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getAdminLife, getAdminModelUsage, getLife, getLifeShare, getMe, getModelTier, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminUser } from './api';
-import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, TimelineResponse, UserProfile } from './types';
+import { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, BookOpen, ChevronRight, Clipboard, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RefreshCw, RotateCcw, Search, Send, Settings, Share2, Shield, Trash2, User, UserCog, X } from 'lucide-react';
+import { archiveAdminLife, bindEmail, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, deleteAdminLife, deleteAdminUser, getAdminLife, getAdminModelUsage, getAdminSettings, getCaptcha, getLife, getLifeShare, getMe, getModelTier, getMyStats, getReport, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, guestLogin, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, resendActivation, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminSettings, updateAdminUser, updateUsername } from './api';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, CaptchaData, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, SealedFutureLetterNotice, SiteSettings, SiteSettingsUpdate, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -210,11 +210,21 @@ function App() {
   const [sealedNotice, setSealedNotice] = useState<SealedFutureLetterNotice | null>(null);
   const [deliveredLetters, setDeliveredLetters] = useState<DeliveredFutureLetter[]>([]);
   const [choiceTransition, setChoiceTransition] = useState<ChoiceTransition | null>(null);
+  const [activationPending, setActivationPending] = useState<string | null>(null);
+  const [activationSuccess, setActivationSuccess] = useState(false);
+  const [adminSettings, setAdminSettings] = useState<SiteSettings | null>(null);
+  const [loginPromptOpen, setLoginPromptOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const dossierRef = useRef<HTMLDivElement | null>(null);
   const mobileDossierRef = useRef<HTMLDivElement | null>(null);
   const busyCountRef = useRef(0);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('activated') === '1') {
+      setActivationSuccess(true);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     if (shareToken) {
       getSharedLife(shareToken)
         .then((result) => {
@@ -302,14 +312,31 @@ function App() {
     }
   }
 
-  async function onAuth(action: 'login' | 'register', username: string, password: string) {
-    const result = await guarded(() => action === 'login' ? login(username, password) : register(username, password));
+  async function onAuth(action: 'login' | 'register', fields: { identifier?: string; username?: string; password: string; email?: string; captcha_id?: string; captcha_answer?: string }) {
+    const result = await guarded(() => {
+      if (action === 'login') {
+        return login(fields.identifier ?? fields.username ?? '', fields.password);
+      }
+      return register(fields.username ?? '', fields.password, fields.email ?? '', fields.captcha_id ?? '', fields.captcha_answer ?? '');
+    });
     if (result) {
       setUser(result.user);
+      setLoginPromptOpen(false);
+      setActivationPending(null);
+      setActivationSuccess(false);
       setSnapshot(null);
       setTimeline(null);
       setReport(null);
       setView('create');
+      await refreshAfterGeneration();
+    }
+  }
+
+  async function onGuestLogin() {
+    const result = await guarded(() => guestLogin());
+    if (result) {
+      setUser(result.user);
+      setLoginPromptOpen(false);
       await refreshAfterGeneration();
     }
   }
@@ -466,13 +493,14 @@ function App() {
   }
 
   async function openAdmin() {
-    const result = await guarded(() => Promise.all([listAdminUsers(), listAdminLives(), listAdminModels(), getAdminModelUsage()]));
+    const result = await guarded(() => Promise.all([listAdminUsers(), listAdminLives(), listAdminModels(), getAdminModelUsage(), getAdminSettings()]));
     if (result) {
-      const [users, lives, models, usage] = result;
+      const [users, lives, models, usage, settings] = result;
       setAdminUsers(users);
       setAdminLives(lives);
       setAdminModels(models);
       setAdminModelUsage(usage);
+      setAdminSettings(settings);
       setView('admin');
     }
   }
@@ -581,6 +609,11 @@ function App() {
     }
   }
 
+  async function onAdminSettingsUpdate(payload: SiteSettingsUpdate) {
+    const result = await guarded(() => updateAdminSettings(payload));
+    if (result) setAdminSettings(result);
+  }
+
   async function openReport() {
     if (!snapshot) return;
     const result = await guarded(() => getReport(snapshot.life.id));
@@ -648,7 +681,14 @@ function App() {
         <div className="brand">
           <h1>AltLife</h1>
           <p>平行人生模拟器</p>
-          <span>{user ? `账户 ${user.username}` : '每一次选择，都会杀死一些你。'}</span>
+          {user && !user.is_guest ? (
+            <span className="brand-user">
+              账户 {user.username}
+              <button className="account-icon-btn" title="账户管理" onClick={() => setAccountOpen(true)}><UserCog size={14} /></button>
+            </span>
+          ) : (
+            <span>{user ? '游客模式' : '每一次选择，都会杀死一些你。'}</span>
+          )}
         </div>
         <nav>
           <NavButton number="01" active={view === 'create'} disabled={!user} onClick={() => setView('create')}>创建人生</NavButton>
@@ -663,15 +703,18 @@ function App() {
           <strong>ALT-LIFE DOSSIER</strong>
           <small>{snapshot ? snapshot.life.id.slice(0, 8).toUpperCase() : '未建档'}</small>
           {user && snapshot && <ShareMiniControls lifeId={snapshot.life.id} share={shareLinks[snapshot.life.id]} busy={busy} onCreate={onCreateShare} onRevoke={onRevokeShare} onCopy={copyShareLink} />}
-          {user && <button onClick={onLogout} disabled={busy}><LogOut size={16} />退出账户</button>}
+          {user && !user.is_guest && <button onClick={onLogout} disabled={busy}><LogOut size={16} />退出账户</button>}
+          {user?.is_guest && <button onClick={() => setLoginPromptOpen(true)} disabled={busy}><User size={16} />登录 / 注册</button>}
         </div>
       </aside>
 
       <section className="workspace">
         {error && <div className="error-banner">{error}</div>}
-        {user && <ModelTierSwitcher status={modelTier} busy={busy} onChange={onModelTierChange} />}
+        {activationSuccess && <div className="success-banner">账户激活成功！已解锁完整功能。</div>}
+        {user && !user.is_active && !user.is_guest && <div className="info-banner"><Mail size={14} />邮箱未激活 — 当前仅可使用低级模型。<button className="inline-link" onClick={async () => { await guarded(() => resendActivation(user.email ?? '')); }}>重发激活邮件</button></div>}
+        {user && <ModelTierSwitcher status={modelTier} busy={busy} onChange={onModelTierChange} isGuest={user.is_guest} onGuestTierClick={() => setLoginPromptOpen(true)} />}
         {authLoading && <EmptyState icon={<Archive />} text="正在读取账户档案" action="等待" onAction={() => undefined} />}
-        {!authLoading && !user && <AuthPanel busy={busy} onSubmit={onAuth} />}
+        {!authLoading && !user && <LandingPanel busy={busy} onSubmit={onAuth} onGuest={onGuestLogin} activationSuccess={activationSuccess} />}
         {!authLoading && user && view === 'create' && <CreateLife onSubmit={onCreated} busy={busy} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} savedLives={savedLives} shareLinks={shareLinks} onLoadLife={onLoadLife} onCreateShare={onCreateShare} onRevokeShare={onRevokeShare} onCopyShare={copyShareLink} />}
         {user && view === 'year' && snapshot?.current_turn && (
           <AnnualChoice turn={snapshot.current_turn} life={snapshot.life} busy={busy} transition={choiceTransitionView} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} onChoice={onChoice} onParseCustom={async (text) => {
@@ -686,11 +729,13 @@ function App() {
         {user && view === 'timeline' && <TimelinePanel timeline={timeline} onLoad={openTimeline} />}
         {user && view === 'death' && snapshot && <DeathPanel snapshot={snapshot} onReport={openReport} onRestart={() => setView('create')} />}
         {user && view === 'report' && <ReportPanel report={report} onLoad={openReport} />}
-        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} models={adminModels} modelUsage={adminModelUsage} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onOpenLife={onAdminLifeOpen} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} onReviveLife={onAdminLifeRevive} onSaveModel={onAdminModelUpdate} />}
+        {user && view === 'admin' && <AdminPanel users={adminUsers} lives={adminLives} models={adminModels} modelUsage={adminModelUsage} settings={adminSettings} currentUserId={user.id} busy={busy} onLoad={openAdmin} onCreate={onAdminUserCreate} onUpdate={onAdminUserUpdate} onDelete={onAdminUserDelete} onLoadLives={loadAdminLives} onOpenLife={onAdminLifeOpen} onArchiveLife={onAdminLifeArchive} onDeleteLife={onAdminLifeDelete} onReviveLife={onAdminLifeRevive} onSaveModel={onAdminModelUpdate} onSaveSettings={onAdminSettingsUpdate} />}
       </section>
       {sealedNotice && <SealedFutureLetterModal notice={sealedNotice} onClose={() => setSealedNotice(null)} />}
       {deliveredLetters.length > 0 && <DeliveredFutureLettersModal letters={deliveredLetters} onClose={() => setDeliveredLetters([])} />}
       {adminLifeDetail && <AdminLifeEditorModal snapshot={adminLifeDetail} busy={busy} onClose={() => setAdminLifeDetail(null)} onSave={onAdminLifeUpdate} onRevive={onAdminLifeRevive} />}
+      {loginPromptOpen && <LoginPromptModal busy={busy} onSubmit={onAuth} onGuest={() => setLoginPromptOpen(false)} onClose={() => setLoginPromptOpen(false)} />}
+      {accountOpen && user && !user.is_guest && <AccountModal user={user} busy={busy} onClose={() => setAccountOpen(false)} onUsernameChange={async (username) => { const r = await guarded(() => updateUsername(username)); if (r) setUser(r.user); }} onEmailChange={async (email, captchaId, captchaAnswer) => { const r = await guarded(() => bindEmail(email, captchaId, captchaAnswer)); if (r) setUser(r.user); }} onResendActivation={async () => { if (user.email) await guarded(() => resendActivation(user.email!)); }} />}
       {choiceTransition && <div ref={mobileDossierRef} className={choiceTransition.phase === 'docking' ? 'mobile-dossier-dock is-receiving' : 'mobile-dossier-dock'}><Archive size={18} /><span>DOSSIER</span></div>}
       {choiceTransition && choiceTransitionStyle && <ChoiceTransitionCard transition={choiceTransition} style={choiceTransitionStyle} />}
     </main>
@@ -701,12 +746,13 @@ function NavButton({ number, active, disabled, onClick, children }: { number: st
   return <button className={active ? 'nav-item active' : 'nav-item'} disabled={disabled} onClick={onClick}><span>{number}</span>{children}</button>;
 }
 
-function ModelTierSwitcher({ status, busy, onChange }: { status: ModelTierStatus | null; busy: boolean; onChange: (tier: ModelTier) => void }) {
-  const selected = status?.selected_tier ?? 'mid';
-  const options = status?.available_tiers ?? ['low', 'mid', 'high'];
+function ModelTierSwitcher({ status, busy, onChange, isGuest, onGuestTierClick }: { status: ModelTierStatus | null; busy: boolean; onChange: (tier: ModelTier) => void; isGuest?: boolean; onGuestTierClick?: () => void }) {
+  const selected = status?.selected_tier ?? 'low';
+  const options = status?.available_tiers ?? ['low'];
+  const allVisibleTiers: ModelTier[] = isGuest ? ['low', 'mid', 'high'] : options;
   const remainingText = status ? `高级额度今日剩余 ${status.high_remaining}/${status.high_daily_limit}` : '正在读取模型级别';
   const betaText = status?.beta_enabled ? 'Beta 已开启' : '标准模式';
-  const notice = status?.high_exhausted ? `高级额度已用完，已自动使用中级。${betaText}` : `${remainingText} · ${betaText}`;
+  const notice = isGuest ? '登录后可使用更强模型' : (status?.high_exhausted ? `高级额度已用完，已自动使用中级。${betaText}` : `${remainingText} · ${betaText}`);
   return (
     <section className="model-switcher" aria-label="模型级别">
       <div className="model-switcher-head">
@@ -714,14 +760,16 @@ function ModelTierSwitcher({ status, busy, onChange }: { status: ModelTierStatus
         <small>{notice}</small>
       </div>
       <div className="model-tier-options">
-        {options.map((tier) => {
+        {allVisibleTiers.map((tier) => {
           const active = selected === tier;
-          const disabled = busy || !status || (quotaTierSet.has(tier) && status.high_exhausted);
+          const isLocked = isGuest && tier !== 'low';
+          const disabled = !isLocked && (busy || !status || (quotaTierSet.has(tier) && (status?.high_exhausted ?? false)));
           return (
-            <button key={tier} type="button" className={active ? 'model-tier active' : 'model-tier'} disabled={disabled} onClick={() => onChange(tier)}>
+            <button key={tier} type="button" className={active ? 'model-tier active' : 'model-tier'} disabled={isLocked ? false : disabled} onClick={() => { if (isLocked) { onGuestTierClick?.(); return; } onChange(tier); }}>
               <strong>{tierLabels[tier]}</strong>
-              {tier === 'mid' && <span>推荐</span>}
-              {betaTierSet.has(tier) && <span>Beta</span>}
+              {isLocked && <span><Lock size={10} /></span>}
+              {!isLocked && tier === 'mid' && !isGuest && <span>推荐</span>}
+              {!isLocked && betaTierSet.has(tier) && <span>Beta</span>}
             </button>
           );
         })}
@@ -730,23 +778,268 @@ function ModelTierSwitcher({ status, busy, onChange }: { status: ModelTierStatus
   );
 }
 
-function AuthPanel({ busy, onSubmit }: { busy: boolean; onSubmit: (action: 'login' | 'register', username: string, password: string) => Promise<void> }) {
+function AuthPanel({ busy, onSubmit, onGuest, compact }: { busy: boolean; onSubmit: (action: 'login' | 'register', fields: { identifier?: string; username?: string; password: string; email?: string; captcha_id?: string; captcha_answer?: string }) => Promise<void>; onGuest?: () => void; compact?: boolean }) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [identifier, setIdentifier] = useState('');
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [captcha, setCaptcha] = useState<CaptchaData | null>(null);
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+
+  const loadCaptcha = useCallback(() => {
+    getCaptcha().then(setCaptcha).catch(() => setCaptcha(null));
+    setCaptchaAnswer('');
+  }, []);
+
+  useEffect(() => {
+    if (mode === 'register') loadCaptcha();
+  }, [mode, loadCaptcha]);
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (mode === 'login') {
+      onSubmit('login', { identifier: identifier.trim(), password });
+    } else {
+      onSubmit('register', { username: username.trim(), password, email: email.trim(), captcha_id: captcha?.captcha_id ?? '', captcha_answer: captchaAnswer.trim() });
+    }
+  }
 
   return (
-    <Panel eyebrow="账户" title="档案库登录" subtitle="登录后继续你保存过的人生档案。">
-      <form className="auth-form" onSubmit={(event) => { event.preventDefault(); onSubmit(mode, username.trim(), password); }}>
+    compact ? (
+      <form className="auth-form" onSubmit={handleSubmit}>
         <div className="auth-tabs" aria-label="账户操作">
           <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>登录</button>
           <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>注册</button>
         </div>
-        <label>账户名<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" minLength={mode === 'register' ? 3 : 1} maxLength={32} required /></label>
-        <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={mode === 'register' ? 8 : 1} maxLength={128} required /></label>
+        {mode === 'login' ? (
+          <>
+            <label>账户名或邮箱<input value={identifier} onChange={(event) => setIdentifier(event.target.value)} autoComplete="username" maxLength={254} required /></label>
+            <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" maxLength={128} required /></label>
+          </>
+        ) : (
+          <>
+            <label>账户名<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" minLength={2} maxLength={32} pattern="^[A-Za-z0-9_\-一-鿿]+$" required /></label>
+            <label>邮箱<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="仅支持 QQ 邮箱和 Gmail" autoComplete="email" maxLength={254} required /></label>
+            <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} required /></label>
+            <div className="captcha-row">
+              {captcha ? <img src={captcha.image} alt="验证码" title="点击刷新" onClick={loadCaptcha} /> : <button type="button" className="small" onClick={loadCaptcha}>加载验证码</button>}
+              <input value={captchaAnswer} onChange={(event) => setCaptchaAnswer(event.target.value)} placeholder="输入验证码" maxLength={8} required />
+            </div>
+          </>
+        )}
         <button className="primary" disabled={busy}>{busy ? '处理中...' : mode === 'login' ? '登录档案库' : '创建账户'}</button>
       </form>
+    ) : (
+    <Panel eyebrow="账户" title={mode === 'login' ? '档案库登录' : '注册新账户'} subtitle={mode === 'login' ? '登录后继续你保存过的人生档案。' : '创建账户，开始你的第一段人生。'}>
+      <form className="auth-form" onSubmit={handleSubmit}>
+        <div className="auth-tabs" aria-label="账户操作">
+          <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>登录</button>
+          <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>注册</button>
+        </div>
+        {mode === 'login' ? (
+          <>
+            <label>账户名或邮箱<input value={identifier} onChange={(event) => setIdentifier(event.target.value)} autoComplete="username" maxLength={254} required /></label>
+            <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" maxLength={128} required /></label>
+          </>
+        ) : (
+          <>
+            <label>账户名<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" minLength={2} maxLength={32} pattern="^[A-Za-z0-9_\-一-鿿]+$" required /></label>
+            <label>邮箱<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="仅支持 QQ 邮箱和 Gmail" autoComplete="email" maxLength={254} required /></label>
+            <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} required /></label>
+            <div className="captcha-row">
+              {captcha ? <img src={captcha.image} alt="验证码" title="点击刷新" onClick={loadCaptcha} /> : <button type="button" className="small" onClick={loadCaptcha}>加载验证码</button>}
+              <input value={captchaAnswer} onChange={(event) => setCaptchaAnswer(event.target.value)} placeholder="输入验证码" maxLength={8} required />
+            </div>
+          </>
+        )}
+        <button className="primary" disabled={busy}>{busy ? '处理中...' : mode === 'login' ? '登录档案库' : '创建账户'}</button>
+        {onGuest && <button type="button" className="guest-link" onClick={onGuest} disabled={busy}>继续以游客身份体验</button>}
+      </form>
     </Panel>
+    )
+  );
+}
+
+function ActivationPendingPanel({ email, busy, onResend, onBack }: { email: string; busy: boolean; onResend: () => void; onBack: () => void }) {
+  return (
+    <Panel eyebrow="账户" title="激活你的账户" subtitle="注册成功，还差最后一步。">
+      <div className="activation-info">
+        <Mail size={40} />
+        <p>激活邮件已发送至</p>
+        <p><strong>{email}</strong></p>
+        <p>请查收邮件并点击激活链接。</p>
+        <div className="activation-actions">
+          <button className="primary" disabled={busy} onClick={onResend}><RefreshCw size={14} /> 重新发送</button>
+          <button disabled={busy} onClick={onBack}>返回登录</button>
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+function BindEmailPanel({ busy, onBind }: { busy: boolean; onBind: (email: string, captchaId: string, captchaAnswer: string) => Promise<void> }) {
+  const [email, setEmail] = useState('');
+  const [captcha, setCaptcha] = useState<CaptchaData | null>(null);
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+
+  const loadCaptcha = useCallback(() => {
+    getCaptcha().then(setCaptcha).catch(() => setCaptcha(null));
+    setCaptchaAnswer('');
+  }, []);
+
+  useEffect(() => { loadCaptcha(); }, [loadCaptcha]);
+
+  return (
+    <Panel eyebrow="账户" title="绑定邮箱" subtitle="为了账户安全，请绑定一个邮箱地址后继续。">
+      <form className="auth-form" onSubmit={(event) => { event.preventDefault(); onBind(email.trim(), captcha?.captcha_id ?? '', captchaAnswer.trim()); }}>
+        <label>邮箱<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="仅支持 QQ 邮箱和 Gmail" autoComplete="email" maxLength={254} required /></label>
+        <div className="captcha-row">
+          {captcha ? <img src={captcha.image} alt="验证码" title="点击刷新" onClick={loadCaptcha} /> : <button type="button" className="small" onClick={loadCaptcha}>加载验证码</button>}
+          <input value={captchaAnswer} onChange={(event) => setCaptchaAnswer(event.target.value)} placeholder="输入验证码" maxLength={8} required />
+        </div>
+        <button className="primary" disabled={busy}>{busy ? '处理中...' : '绑定邮箱'}</button>
+      </form>
+    </Panel>
+  );
+}
+
+function LandingPanel({ busy, onSubmit, onGuest, activationSuccess }: { busy: boolean; onSubmit: (action: 'login' | 'register', fields: { identifier?: string; username?: string; password: string; email?: string; captcha_id?: string; captcha_answer?: string }) => Promise<void>; onGuest: () => void; activationSuccess: boolean }) {
+  const [showAuth, setShowAuth] = useState(false);
+
+  if (showAuth) {
+    return <AuthPanel busy={busy} onSubmit={onSubmit} onGuest={onGuest} />;
+  }
+
+  return (
+    <Panel eyebrow="AltLife" title="平行人生模拟器" subtitle="每一次选择，都会杀死一些你。">
+      {activationSuccess && <div className="success-banner">账户激活成功，请登录。</div>}
+      <div className="landing-actions">
+        <button className="primary" onClick={() => setShowAuth(true)} disabled={busy}><User size={16} />登录 / 注册</button>
+        <button onClick={onGuest} disabled={busy}><ChevronRight size={16} />以游客身份体验</button>
+        <p className="landing-guest-note">游客档案在登录时会自动合并到你的账户。</p>
+      </div>
+    </Panel>
+  );
+}
+
+function LoginPromptModal({ busy, onSubmit, onGuest, onClose }: { busy: boolean; onSubmit: (action: 'login' | 'register', fields: { identifier?: string; username?: string; password: string; email?: string; captcha_id?: string; captcha_answer?: string }) => Promise<void>; onGuest: () => void; onClose: () => void }) {
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <button className="modal-close" onClick={onClose}><X size={18} /></button>
+        <div className="modal-header">
+          <Lock size={24} />
+          <h2>解锁更强模型</h2>
+          <p>登录或注册账户后，即可使用中级和高级模型。</p>
+        </div>
+        <AuthPanel busy={busy} onSubmit={onSubmit} onGuest={onGuest} compact />
+      </div>
+    </div>
+  );
+}
+
+function AccountModal({ user, busy, onClose, onUsernameChange, onEmailChange, onResendActivation }: { user: UserProfile; busy: boolean; onClose: () => void; onUsernameChange: (username: string) => Promise<void>; onEmailChange: (email: string, captchaId: string, captchaAnswer: string) => Promise<void>; onResendActivation: () => Promise<void> }) {
+  const [tab, setTab] = useState<'profile' | 'stats'>('profile');
+  const [stats, setStats] = useState<MeStats | null>(null);
+  const [newUsername, setNewUsername] = useState(user.username);
+  const [newEmail, setNewEmail] = useState(user.email ?? '');
+  const [captcha, setCaptcha] = useState<CaptchaData | null>(null);
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [emailEditing, setEmailEditing] = useState(false);
+  const [localBusy, setLocalBusy] = useState(false);
+
+  const loadCaptcha = useCallback(() => {
+    getCaptcha().then(setCaptcha).catch(() => setCaptcha(null));
+    setCaptchaAnswer('');
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'stats') {
+      getMyStats().then(setStats).catch(() => setStats(null));
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    if (emailEditing) loadCaptcha();
+  }, [emailEditing, loadCaptcha]);
+
+  async function handleUsername(event: FormEvent) {
+    event.preventDefault();
+    if (newUsername.trim() === user.username) return;
+    setLocalBusy(true);
+    try { await onUsernameChange(newUsername.trim()); } finally { setLocalBusy(false); }
+  }
+
+  async function handleEmail(event: FormEvent) {
+    event.preventDefault();
+    setLocalBusy(true);
+    try { await onEmailChange(newEmail.trim(), captcha?.captcha_id ?? '', captchaAnswer.trim()); setEmailEditing(false); } finally { setLocalBusy(false); }
+  }
+
+  const isBusy = busy || localBusy;
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-box account-modal" onClick={(e) => e.stopPropagation()}>
+        <button className="modal-close" onClick={onClose}><X size={18} /></button>
+        <div className="modal-header">
+          <UserCog size={24} />
+          <h2>账户管理</h2>
+        </div>
+        <div className="modal-tabs">
+          <button className={tab === 'profile' ? 'active' : ''} onClick={() => setTab('profile')}>资料</button>
+          <button className={tab === 'stats' ? 'active' : ''} onClick={() => setTab('stats')}>统计</button>
+        </div>
+        {tab === 'profile' && (
+          <div className="account-section">
+            <form className="auth-form" onSubmit={handleUsername}>
+              <label>用户名
+                <input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} minLength={2} maxLength={32} pattern="^[A-Za-z0-9_\-一-鿿]+$" required />
+              </label>
+              <button type="submit" disabled={isBusy || newUsername.trim() === user.username}>{isBusy ? '保存中...' : '修改用户名'}</button>
+            </form>
+            <hr className="section-divider" />
+            <div className="account-email-row">
+              <span className="account-label">邮箱</span>
+              {!emailEditing ? (
+                <div className="account-email-display">
+                  <span>{user.email ?? '未绑定'}</span>
+                  {!user.is_active && user.email && <span className="badge-warning">未激活</span>}
+                  <button className="small" onClick={() => setEmailEditing(true)}>修改</button>
+                  {!user.is_active && user.email && <button className="small" onClick={onResendActivation} disabled={isBusy}>重发激活邮件</button>}
+                </div>
+              ) : (
+                <form className="auth-form" onSubmit={handleEmail}>
+                  <label>新邮箱<input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="仅支持 QQ 邮箱和 Gmail" maxLength={254} required /></label>
+                  <div className="captcha-row">
+                    {captcha ? <img src={captcha.image} alt="验证码" title="点击刷新" onClick={loadCaptcha} /> : <button type="button" className="small" onClick={loadCaptcha}>加载验证码</button>}
+                    <input value={captchaAnswer} onChange={(e) => setCaptchaAnswer(e.target.value)} placeholder="输入验证码" maxLength={8} required />
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button type="submit" className="primary" disabled={isBusy}>{isBusy ? '保存中...' : '确认修改'}</button>
+                    <button type="button" onClick={() => setEmailEditing(false)}>取消</button>
+                  </div>
+                  <small className="form-note">修改邮箱后账户将变为未激活状态，需重新验证。</small>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
+        {tab === 'stats' && (
+          <div className="account-section account-stats">
+            {!stats ? <p className="muted">加载中...</p> : (
+              <>
+                <div className="stat-row"><span>注册时间</span><strong>{stats.created_at.slice(0, 10)}</strong></div>
+                <div className="stat-row"><span>人生档案数</span><strong>{stats.lives_count}</strong></div>
+                <div className="stat-row"><span>今日高级额度</span><strong>{stats.high_used_today} / {stats.high_daily_limit}</strong></div>
+                <div className="stat-row"><span>账户状态</span><strong>{stats.is_active ? '已激活' : '未激活'}</strong></div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -1246,8 +1539,8 @@ function formatCost(value: number) {
   return `$${value.toFixed(4)}`;
 }
 
-function AdminPanel({ users, lives, models, modelUsage, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onOpenLife, onArchiveLife, onDeleteLife, onReviveLife, onSaveModel }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; models: AdminModelConfig[] | null; modelUsage: AdminModelUsageSummary | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onOpenLife: (lifeId: string) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void; onReviveLife: (lifeId: string) => void; onSaveModel: (tier: ModelTier, payload: AdminModelConfigUpdate) => void }) {
-  const [activeTab, setActiveTab] = useState<'users' | 'lives' | 'models'>('users');
+function AdminPanel({ users, lives, models, modelUsage, settings, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onOpenLife, onArchiveLife, onDeleteLife, onReviveLife, onSaveModel, onSaveSettings }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; models: AdminModelConfig[] | null; modelUsage: AdminModelUsageSummary | null; settings: SiteSettings | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onOpenLife: (lifeId: string) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void; onReviveLife: (lifeId: string) => void; onSaveModel: (tier: ModelTier, payload: AdminModelConfigUpdate) => void; onSaveSettings: (payload: SiteSettingsUpdate) => void }) {
+  const [activeTab, setActiveTab] = useState<'users' | 'lives' | 'models' | 'settings'>('users');
   const [selectedUserId, setSelectedUserId] = useState('');
   const [includeArchived, setIncludeArchived] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -1308,6 +1601,7 @@ function AdminPanel({ users, lives, models, modelUsage, currentUserId, busy, onL
         <button className={activeTab === 'users' ? 'active' : ''} onClick={() => setActiveTab('users')}>用户</button>
         <button className={activeTab === 'lives' ? 'active' : ''} onClick={() => setActiveTab('lives')}>人生档案</button>
         <button className={activeTab === 'models' ? 'active' : ''} onClick={() => setActiveTab('models')}>模型</button>
+        <button className={activeTab === 'settings' ? 'active' : ''} onClick={() => setActiveTab('settings')}>注册/邮件</button>
       </div>
 
       {activeTab === 'users' && (
@@ -1339,7 +1633,7 @@ function AdminPanel({ users, lives, models, modelUsage, currentUserId, busy, onL
                       </>
                     ) : (
                       <>
-                        <strong>{item.username}{isSelf ? '（你）' : ''}</strong>
+                        <strong>{item.username}{isSelf ? '（你）' : ''}{item.is_guest ? ' 〔游客〕' : ''}</strong>
                         <small>{new Date(item.created_at).toLocaleString()}</small>
                       </>
                     )}
@@ -1441,6 +1735,10 @@ function AdminPanel({ users, lives, models, modelUsage, currentUserId, busy, onL
           )}
         </div>
       )}
+
+      {activeTab === 'settings' && (
+        <AdminSettingsTab settings={settings} busy={busy} onSave={onSaveSettings} onLoad={onLoad} />
+      )}
     </Panel>
   );
 }
@@ -1483,6 +1781,48 @@ function AdminModelUsage({ usage }: { usage: AdminModelUsageSummary }) {
         </section>
       </div>
     </div>
+  );
+}
+
+function AdminSettingsTab({ settings, busy, onSave, onLoad }: { settings: SiteSettings | null; busy: boolean; onSave: (payload: SiteSettingsUpdate) => void; onLoad: () => void }) {
+  const [domains, setDomains] = useState('');
+  const [activationRequired, setActivationRequired] = useState(true);
+  const [emailFrom, setEmailFrom] = useState('');
+  const [emailFromName, setEmailFromName] = useState('');
+  const [siteBaseUrl, setSiteBaseUrl] = useState('');
+
+  useEffect(() => {
+    if (settings) {
+      setDomains(settings.allowed_email_domains);
+      setActivationRequired(settings.activation_required.toLowerCase() === 'true' || settings.activation_required === '1');
+      setEmailFrom(settings.email_from);
+      setEmailFromName(settings.email_from_name);
+      setSiteBaseUrl(settings.site_base_url);
+    }
+  }, [settings]);
+
+  if (!settings) return <EmptyState icon={<Settings />} text="注册/邮件设置尚未载入" action="读取设置" onAction={onLoad} />;
+
+  function handleSave(event: FormEvent) {
+    event.preventDefault();
+    onSave({
+      allowed_email_domains: domains.trim(),
+      activation_required: activationRequired ? 'true' : 'false',
+      email_from: emailFrom.trim(),
+      email_from_name: emailFromName.trim(),
+      site_base_url: siteBaseUrl.trim(),
+    });
+  }
+
+  return (
+    <form className="admin-settings-form" onSubmit={handleSave}>
+      <label>允许的邮箱域名<input value={domains} onChange={(event) => setDomains(event.target.value)} placeholder="qq.com,gmail.com" /><small>逗号分隔，留空则不限制</small></label>
+      <label className="admin-toggle"><input type="checkbox" checked={activationRequired} onChange={(event) => setActivationRequired(event.target.checked)} /><span>注册后需要邮箱激活</span></label>
+      <label>发件人地址<input value={emailFrom} onChange={(event) => setEmailFrom(event.target.value)} placeholder="register@altlife.top" /></label>
+      <label>发件人名称<input value={emailFromName} onChange={(event) => setEmailFromName(event.target.value)} placeholder="AltLife" /></label>
+      <label>站点地址<input value={siteBaseUrl} onChange={(event) => setSiteBaseUrl(event.target.value)} placeholder="https://altlife.top" /></label>
+      <button type="submit" className="primary" disabled={busy}>{busy ? '保存中...' : '保存设置'}</button>
+    </form>
   );
 }
 
