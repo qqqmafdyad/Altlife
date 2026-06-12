@@ -1,7 +1,7 @@
 import { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, BookOpen, ChevronRight, Clipboard, Copy, Download, FileSearch, HeartPulse, Link2, Lock, LogOut, Mail, PenLine, RefreshCw, RotateCcw, Search, Send, Settings, Share2, Shield, Swords, Trash2, User, UserCog, X } from 'lucide-react';
-import { archiveAdminLife, bindEmail, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, createRoom, deleteAdminLife, deleteAdminUser, getActiveRoom, getAdminLife, getAdminModelUsage, getAdminSettings, getCaptcha, getLife, getLifeShare, getMe, getModelTier, getMyStats, getReport, getRoom, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, guestLogin, joinRoom, leaveRoom, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, resendActivation, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, setRoomReady, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminSettings, updateAdminUser, updateUsername } from './api';
-import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, CaptchaData, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, RoomMemberInfo, RoomState, SealedFutureLetterNotice, SiteSettings, SiteSettingsUpdate, TimelineResponse, UserProfile } from './types';
+import { archiveAdminLife, bindEmail, commitCustomChoiceStream, createAdminUser, createLifeShare, createLifeStream, createRoom, deleteAdminLife, deleteAdminUser, getActiveRoom, getAdminLife, getAdminModelUsage, getAdminRequestLogs, getAdminSettings, getCaptcha, getLife, getLifeShare, getMe, getModelTier, getMyStats, getReport, getRoom, getSharedLife, getSharedReport, getSharedTimeline, getTimeline, guestLogin, joinRoom, leaveRoom, listAdminLives, listAdminModels, listAdminUsers, listMyLives, login, logout, parseCustomChoice, register, renameLife, resendActivation, reviveAdminLife, revokeLifeShare, setModelTier as saveModelTier, setRoomReady, submitChoiceStream, unarchiveAdminLife, updateAdminLife, updateAdminModel, updateAdminSettings, updateAdminUser, updateUsername } from './api';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AnnualTurn, CaptchaData, Choice, CustomChoicePreview, DeliveredFutureLetter, Life, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicAnnualTurn, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, RequestLogsResponse, RoomMemberInfo, RoomState, SealedFutureLetterNotice, SiteSettings, SiteSettingsUpdate, TimelineResponse, UserProfile } from './types';
 
 const attrLabels: Record<string, string> = {
   health: '健康',
@@ -1704,7 +1704,7 @@ function formatCost(value: number) {
 }
 
 function AdminPanel({ users, lives, models, modelUsage, settings, currentUserId, busy, onLoad, onCreate, onUpdate, onDelete, onLoadLives, onOpenLife, onArchiveLife, onDeleteLife, onReviveLife, onSaveModel, onSaveSettings }: { users: AdminUser[] | null; lives: AdminLifeSummary[] | null; models: AdminModelConfig[] | null; modelUsage: AdminModelUsageSummary | null; settings: SiteSettings | null; currentUserId: string; busy: boolean; onLoad: () => void; onCreate: (payload: AdminUserCreate) => void; onUpdate: (userId: string, payload: AdminUserUpdate) => void; onDelete: (userId: string) => void; onLoadLives: (userId?: string, includeArchived?: boolean) => void; onOpenLife: (lifeId: string) => void; onArchiveLife: (lifeId: string, archived: boolean) => void; onDeleteLife: (lifeId: string) => void; onReviveLife: (lifeId: string) => void; onSaveModel: (tier: ModelTier, payload: AdminModelConfigUpdate) => void; onSaveSettings: (payload: SiteSettingsUpdate) => void }) {
-  const [activeTab, setActiveTab] = useState<'users' | 'lives' | 'models' | 'settings'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'lives' | 'models' | 'settings' | 'logs'>('users');
   const [selectedUserId, setSelectedUserId] = useState('');
   const [includeArchived, setIncludeArchived] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -1766,6 +1766,7 @@ function AdminPanel({ users, lives, models, modelUsage, settings, currentUserId,
         <button className={activeTab === 'lives' ? 'active' : ''} onClick={() => setActiveTab('lives')}>人生档案</button>
         <button className={activeTab === 'models' ? 'active' : ''} onClick={() => setActiveTab('models')}>模型</button>
         <button className={activeTab === 'settings' ? 'active' : ''} onClick={() => setActiveTab('settings')}>注册/邮件</button>
+        <button className={activeTab === 'logs' ? 'active' : ''} onClick={() => setActiveTab('logs')}>请求日志</button>
       </div>
 
       {activeTab === 'users' && (
@@ -1903,7 +1904,104 @@ function AdminPanel({ users, lives, models, modelUsage, settings, currentUserId,
       {activeTab === 'settings' && (
         <AdminSettingsTab settings={settings} busy={busy} onSave={onSaveSettings} onLoad={onLoad} />
       )}
+
+      {activeTab === 'logs' && <AdminRequestLogs />}
     </Panel>
+  );
+}
+
+function AdminRequestLogs() {
+  const [data, setData] = useState<RequestLogsResponse | null>(null);
+  const [page, setPage] = useState(1);
+  const [filterUser, setFilterUser] = useState('');
+  const [filterLife, setFilterLife] = useState('');
+  const [filterModel, setFilterModel] = useState('');
+  const [filterType, setFilterType] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const PAGE_SIZE = 50;
+
+  async function load(p = page) {
+    setLoading(true); setError('');
+    try {
+      const result = await getAdminRequestLogs({
+        page: p, page_size: PAGE_SIZE,
+        user_id: filterUser || undefined,
+        life_id: filterLife || undefined,
+        model: filterModel || undefined,
+        request_type: filterType || undefined,
+      });
+      setData(result); setPage(p);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载失败');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(1); }, []);
+
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
+
+  function fmtMs(ms: number | null) {
+    if (ms == null) return '—';
+    return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+  }
+
+  function fmtCost(cost: number | null) {
+    if (cost == null || cost === 0) return '—';
+    return cost < 0.001 ? `$${(cost * 1000).toFixed(3)}m` : `$${cost.toFixed(4)}`;
+  }
+
+  return (
+    <div className="admin-logs-section">
+      <div className="admin-filters">
+        <input placeholder="用户 ID" value={filterUser} onChange={(e) => setFilterUser(e.target.value)} />
+        <input placeholder="档案 ID" value={filterLife} onChange={(e) => setFilterLife(e.target.value)} />
+        <input placeholder="模型名" value={filterModel} onChange={(e) => setFilterModel(e.target.value)} />
+        <select value={filterType} onChange={(e) => setFilterType(e.target.value)}>
+          <option value="">全部类型</option>
+          <option value="year_generation">year_generation</option>
+          <option value="death_summary">death_summary</option>
+          <option value="future_letter">future_letter</option>
+          <option value="custom_choice_parse">custom_choice_parse</option>
+          <option value="rename_approval">rename_approval</option>
+        </select>
+        <button onClick={() => load(1)} disabled={loading}>查询</button>
+      </div>
+      {error && <p className="error-msg">{error}</p>}
+      {loading && <p className="muted-label">加载中…</p>}
+      {data && (
+        <>
+          <div className="admin-logs-table">
+            <header>
+              <span>时间</span><span>用户</span><span>档案</span><span>类型</span><span>模型</span>
+              <span>用时</span><span>首字</span><span>输入</span><span>输出</span><span>花费</span>
+            </header>
+            {data.items.length === 0 ? <p style={{ padding: '12px', color: 'var(--text-muted)' }}>无记录</p> : data.items.map((item) => (
+              <article key={item.id} title={`tier: ${item.tier ?? '—'} | id: ${item.id}`}>
+                <span>{new Date(item.created_at).toLocaleString()}</span>
+                <span>{item.username ?? item.user_id?.slice(0, 8) ?? '—'}</span>
+                <span className="log-life-id" title={item.life_id ?? ''}>{item.life_id ? item.life_id.slice(0, 8) : '—'}</span>
+                <span>{item.request_type ?? '—'}</span>
+                <span className="log-model">{item.model ?? '—'}</span>
+                <span>{fmtMs(item.duration_ms)}</span>
+                <span>{fmtMs(item.ttfb_ms)}</span>
+                <span>{item.input_tokens ?? '—'}</span>
+                <span>{item.output_tokens ?? '—'}</span>
+                <span>{fmtCost(item.cost_usd)}</span>
+              </article>
+            ))}
+          </div>
+          <div className="admin-logs-pagination">
+            <span>共 {data.total} 条</span>
+            <button disabled={page <= 1 || loading} onClick={() => load(page - 1)}>上一页</button>
+            <span>{page} / {totalPages}</span>
+            <button disabled={page >= totalPages || loading} onClick={() => load(page + 1)}>下一页</button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

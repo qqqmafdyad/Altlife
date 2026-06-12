@@ -136,7 +136,7 @@ def startup() -> None:
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
 def robots_txt() -> str:
-    return "User-agent: *\nDisallow: /\n"
+    return "User-agent: *\nAllow: /\n\nUser-agent: GPTBot\nDisallow: /\n"
 
 
 def now_iso() -> str:
@@ -365,8 +365,11 @@ def admin_model_config(config: dict) -> AdminModelConfig:
     )
 
 
-def usage_context(user: dict, request_type: str) -> dict[str, str]:
-    return {"user_id": user["id"], "request_type": request_type}
+def usage_context(user: dict, request_type: str, life_id: str | None = None) -> dict[str, str]:
+    ctx: dict[str, str] = {"user_id": user["id"], "request_type": request_type}
+    if life_id:
+        ctx["life_id"] = life_id
+    return ctx
 
 
 def consume_model_tier(user: dict) -> ModelTier:
@@ -472,7 +475,7 @@ async def maybe_create_future_letter(
     existing = store.find_future_letter(life.id, completed_turn.year, deliver_year)
     if existing:
         return sealed_letter_notice(existing)
-    generated = await llm.generate_future_letter(life, completed_turn, deliver_age, model_tier, usage_context=usage_context(user, "future_letter"))
+    generated = await llm.generate_future_letter(life, completed_turn, deliver_age, model_tier, usage_context=usage_context(user, "future_letter", life.id))
     saved = store.create_future_letter(
         {
             "id": str(uuid.uuid4()),
@@ -552,7 +555,7 @@ def streaming_response(producer) -> StreamingResponse:
 async def create_snapshot(profile: LifeCreate, user: dict, on_chunk=None) -> LifeSnapshot:
     life = create_life(profile)
     model_tier = consume_model_tier(user)
-    turn = await generate_turn(life, [], model_tier=model_tier, on_chunk=on_chunk, usage_context=usage_context(user, "year_generation"))
+    turn = await generate_turn(life, [], model_tier=model_tier, on_chunk=on_chunk, usage_context=usage_context(user, "year_generation", life.id))
     store.save_life(life.model_dump(), user_id=user["id"])
     store.save_turn(turn.model_dump())
     return snapshot_with_letters(life, turn)
@@ -574,7 +577,7 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, o
         if not selected:
             raise HTTPException(status_code=400, detail="Choice not found")
         model_tier = consume_model_tier(user)
-        life, completed_turn = await advance_life(life, turn, selected, model_tier, usage_context=usage_context(user, "death_summary"))
+        life, completed_turn = await advance_life(life, turn, selected, model_tier, usage_context=usage_context(user, "death_summary", life_id))
         store.save_turn(completed_turn.model_dump())
         new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
         if life.is_alive:
@@ -583,7 +586,7 @@ async def submit_choice_snapshot(life_id: str, body: ChoiceSubmit, user: dict, o
                 [item.model_dump() for item in load_turns(life_id)],
                 model_tier=model_tier,
                 on_chunk=on_chunk,
-                usage_context=usage_context(user, "year_generation"),
+                usage_context=usage_context(user, "year_generation", life_id),
             )
             store.save_turn(next_turn.model_dump())
         else:
@@ -607,7 +610,7 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
         if body.choice.requires and any(word in body.choice.requires for word in ["改名", "名字", "姓名", "外号", "霸凌"]):
             turn.rename_opportunity = llm.detect_rename_opportunity(body.choice.requires, "custom")
         model_tier = consume_model_tier(user)
-        life, completed_turn = await advance_life(life, turn, custom, model_tier, usage_context=usage_context(user, "death_summary"))
+        life, completed_turn = await advance_life(life, turn, custom, model_tier, usage_context=usage_context(user, "death_summary", life_id))
         store.save_turn(completed_turn.model_dump())
         new_letter_notice = await maybe_create_future_letter(life, completed_turn, user, model_tier)
         if life.is_alive:
@@ -616,7 +619,7 @@ async def commit_custom_choice_snapshot(life_id: str, body: CustomChoiceCommit, 
                 [item.model_dump() for item in load_turns(life_id)],
                 model_tier=model_tier,
                 on_chunk=on_chunk,
-                usage_context=usage_context(user, "year_generation"),
+                usage_context=usage_context(user, "year_generation", life_id),
             )
             store.save_turn(next_turn.model_dump())
         else:
@@ -646,7 +649,7 @@ async def rename_life_snapshot(life_id: str, body: RenameRequest, user: dict) ->
     if not opportunity:
         raise HTTPException(status_code=400, detail="Current turn does not allow renaming")
     model_tier = consume_model_tier(user)
-    approval = await llm.approve_rename(life, body.new_name, opportunity, model_tier, usage_context=usage_context(user, "rename_approval"))
+    approval = await llm.approve_rename(life, body.new_name, opportunity, model_tier, usage_context=usage_context(user, "rename_approval", life_id))
     if approval.get("approved"):
         life.profile = life.profile.model_copy(update={"name": body.new_name})
         life.rename_count += 1
@@ -1033,6 +1036,26 @@ def admin_model_usage(_: dict = Depends(require_admin)) -> AdminModelUsageSummar
     return AdminModelUsageSummary.model_validate(store.get_model_usage_summary())
 
 
+@app.get("/api/admin/request-logs")
+def admin_request_logs(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    user_id: str | None = Query(default=None),
+    life_id: str | None = Query(default=None),
+    model: str | None = Query(default=None),
+    request_type: str | None = Query(default=None),
+    _: dict = Depends(require_admin),
+) -> dict:
+    return store.list_request_logs(
+        page=page,
+        page_size=page_size,
+        user_id=user_id,
+        life_id=life_id,
+        model=model,
+        request_type=request_type,
+    )
+
+
 @app.patch("/api/admin/models/{tier}", response_model=AdminModelConfig)
 def update_admin_model(tier: ModelTier, body: AdminModelConfigUpdate, _: dict = Depends(require_admin)) -> AdminModelConfig:
     updates = body.model_dump(exclude_unset=True)
@@ -1158,7 +1181,7 @@ async def submit_choice_stream(life_id: str, body: ChoiceSubmit, user: dict = De
 async def custom_choice(life_id: str, body: CustomChoiceRequest, user: dict = Depends(require_user)) -> CustomChoicePreview:
     life = load_life_for_user(life_id, user)
     model_tier = consume_model_tier(user)
-    result = await llm.parse_custom_choice(life, body.text, model_tier=model_tier, usage_context=usage_context(user, "custom_choice_parse"))
+    result = await llm.parse_custom_choice(life, body.text, model_tier=model_tier, usage_context=usage_context(user, "custom_choice_parse", life_id))
     preview = CustomChoicePreview.model_validate(result)
     if preview.rename_opportunity:
         turn = latest_turn_or_404(life_id)

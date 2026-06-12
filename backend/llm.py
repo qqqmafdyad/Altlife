@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import time
 import uuid
 from typing import Any, Callable
 
@@ -266,7 +267,8 @@ def _usage_tokens(usage: Any) -> tuple[int, int, int] | None:
     return input_tokens, output_tokens, total_tokens
 
 
-def _record_usage(tier: ModelTier, model: str, usage_context: dict[str, str] | None, usage: Any) -> None:
+def _record_usage(tier: ModelTier, model: str, usage_context: dict[str, str] | None, usage: Any,
+                  duration_ms: int | None = None, ttfb_ms: int | None = None) -> None:
     tokens = _usage_tokens(usage)
     if not usage_context or tokens is None:
         return
@@ -281,6 +283,9 @@ def _record_usage(tier: ModelTier, model: str, usage_context: dict[str, str] | N
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "total_tokens": total_tokens,
+            "life_id": usage_context.get("life_id"),
+            "duration_ms": duration_ms,
+            "ttfb_ms": ttfb_ms,
         }
     )
 
@@ -315,6 +320,8 @@ async def _stream_chat_json(
             stream = await _create_stream(client, request_options, include_usage=False)
         chunks: list[str] = []
         usage: Any = None
+        t_start = time.monotonic()
+        t_first: float | None = None
         async for event in stream:
             event_usage = getattr(event, "usage", None)
             if event_usage:
@@ -324,10 +331,15 @@ async def _stream_chat_json(
             delta = event.choices[0].delta.content
             if not delta:
                 continue
+            if t_first is None:
+                t_first = time.monotonic()
             chunks.append(delta)
             if on_chunk:
                 on_chunk(delta)
-    _record_usage(tier, config.model, usage_context, usage)
+    t_end = time.monotonic()
+    duration_ms = int((t_end - t_start) * 1000)
+    ttfb_ms = int((t_first - t_start) * 1000) if t_first is not None else None
+    _record_usage(tier, config.model, usage_context, usage, duration_ms=duration_ms, ttfb_ms=ttfb_ms)
     raw = "".join(chunks)
     if not raw.strip():
         raise ValueError("LLM returned empty response")

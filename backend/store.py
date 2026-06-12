@@ -189,6 +189,13 @@ def init_db() -> None:
         room_member_columns = {row["name"] for row in conn.execute("PRAGMA table_info(room_members)").fetchall()}
         if "life_create_override_json" not in room_member_columns:
             conn.execute("ALTER TABLE room_members ADD COLUMN life_create_override_json TEXT")
+        event_columns = {row["name"] for row in conn.execute("PRAGMA table_info(model_usage_events)").fetchall()}
+        if "life_id" not in event_columns:
+            conn.execute("ALTER TABLE model_usage_events ADD COLUMN life_id TEXT")
+        if "duration_ms" not in event_columns:
+            conn.execute("ALTER TABLE model_usage_events ADD COLUMN duration_ms INTEGER")
+        if "ttfb_ms" not in event_columns:
+            conn.execute("ALTER TABLE model_usage_events ADD COLUMN ttfb_ms INTEGER")
         admin_count = conn.execute("SELECT COUNT(*) AS count FROM users WHERE is_admin = 1").fetchone()["count"]
         if admin_count == 0:
             first_user = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
@@ -753,8 +760,9 @@ def record_model_usage_event(event: dict[str, Any]) -> None:
         conn.execute(
             """
             INSERT INTO model_usage_events (
-              id, user_id, tier, model, request_type, input_tokens, output_tokens, total_tokens
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+              id, user_id, tier, model, request_type, input_tokens, output_tokens, total_tokens,
+              life_id, duration_ms, ttfb_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event["id"],
@@ -765,6 +773,9 @@ def record_model_usage_event(event: dict[str, Any]) -> None:
                 int(event.get("input_tokens") or 0),
                 int(event.get("output_tokens") or 0),
                 int(event.get("total_tokens") or 0),
+                event.get("life_id"),
+                event.get("duration_ms"),
+                event.get("ttfb_ms"),
             ),
         )
 
@@ -1141,3 +1152,71 @@ def get_user_active_room(user_id: str) -> dict[str, Any] | None:
             (user_id,),
         ).fetchone()
     return dict(row) if row else None
+
+
+def list_request_logs(
+    page: int = 1,
+    page_size: int = 20,
+    user_id: str | None = None,
+    life_id: str | None = None,
+    model: str | None = None,
+    request_type: str | None = None,
+) -> dict[str, Any]:
+    filters = []
+    params: list[Any] = []
+    if user_id:
+        filters.append("e.user_id = ?")
+        params.append(user_id)
+    if life_id:
+        filters.append("e.life_id = ?")
+        params.append(life_id)
+    if model:
+        filters.append("e.model LIKE ?")
+        params.append(f"%{model}%")
+    if request_type:
+        filters.append("e.request_type = ?")
+        params.append(request_type)
+    where = ("WHERE " + " AND ".join(filters)) if filters else ""
+    with connect() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) AS cnt FROM model_usage_events e {where}", params
+        ).fetchone()["cnt"]
+        offset = (page - 1) * page_size
+        rows = conn.execute(
+            f"""
+            SELECT e.id, e.user_id, u.username, e.life_id, e.tier, e.model,
+                   e.request_type, e.input_tokens, e.output_tokens, e.total_tokens,
+                   e.duration_ms, e.ttfb_ms, e.created_at,
+                   mc.input_cost_per_million, mc.output_cost_per_million
+            FROM model_usage_events e
+            LEFT JOIN users u ON u.id = e.user_id
+            LEFT JOIN model_configs mc ON mc.tier = e.tier
+            {where}
+            ORDER BY e.created_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
+        ).fetchall()
+    items = []
+    for row in rows:
+        r = dict(row)
+        inp_cost = float(r.get("input_cost_per_million") or 0)
+        out_cost = float(r.get("output_cost_per_million") or 0)
+        cost = r["input_tokens"] * inp_cost / 1_000_000 + r["output_tokens"] * out_cost / 1_000_000
+        items.append({
+            "id": r["id"],
+            "created_at": r["created_at"],
+            "user_id": r["user_id"],
+            "username": r["username"],
+            "life_id": r["life_id"],
+            "tier": r["tier"],
+            "model": r["model"],
+            "request_type": r["request_type"],
+            "input_tokens": r["input_tokens"],
+            "output_tokens": r["output_tokens"],
+            "total_tokens": r["total_tokens"],
+            "duration_ms": r["duration_ms"],
+            "ttfb_ms": r["ttfb_ms"],
+            "cost": round(cost, 6),
+        })
+    return {"total": total, "page": page, "page_size": page_size, "items": items}

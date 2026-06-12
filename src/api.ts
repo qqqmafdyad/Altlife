@@ -1,4 +1,4 @@
-import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, CaptchaData, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, RoomMode, RoomState, SiteSettings, SiteSettingsUpdate, TimelineResponse } from './types';
+import type { AdminLifeSummary, AdminLifeUpdate, AdminModelConfig, AdminModelConfigUpdate, AdminModelUsageSummary, AdminUser, AdminUserCreate, AdminUserUpdate, AuthResponse, CaptchaData, Choice, CustomChoicePreview, LifeCreate, LifeReport, LifeShareInfo, LifeSnapshot, LifeSummary, MeStats, ModelTier, ModelTierStatus, PublicLifeSnapshot, PublicTimelineResponse, RenameResult, RequestLogsResponse, RoomMode, RoomState, SiteSettings, SiteSettingsUpdate, TimelineResponse } from './types';
 
 export type StreamHandlers = {
   onStatus?: (status: string) => void;
@@ -336,4 +336,22 @@ export function setRoomReady(roomId: string, payload: { character_name: string; 
 
 export function leaveRoom(roomId: string) {
   return request<{ ok: boolean }>(`/api/rooms/${roomId}/leave`, { method: 'POST' });
+}
+
+export function getAdminRequestLogs(params: {
+  page?: number;
+  page_size?: number;
+  user_id?: string;
+  life_id?: string;
+  model?: string;
+  request_type?: string;
+}) {
+  const q = new URLSearchParams();
+  if (params.page) q.set('page', String(params.page));
+  if (params.page_size) q.set('page_size', String(params.page_size));
+  if (params.user_id) q.set('user_id', params.user_id);
+  if (params.life_id) q.set('life_id', params.life_id);
+  if (params.model) q.set('model', params.model);
+  if (params.request_type) q.set('request_type', params.request_type);
+  return request<RequestLogsResponse>(`/api/admin/request-logs?${q.toString()}`);
 }

@@ -376,3 +376,27 @@ export type RoomState = {
   members: RoomMemberInfo[];
   created_at: string;
 };
+
+export type RequestLogEntry = {
+  id: string;
+  created_at: string;
+  user_id: string | null;
+  username: string | null;
+  life_id: string | null;
+  request_type: string | null;
+  tier: string | null;
+  model: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  duration_ms: number | null;
+  ttfb_ms: number | null;
+  cost_usd: number | null;
+};
+
+export type RequestLogsResponse = {
+  total: number;
+  page: number;
+  page_size: number;
+  items: RequestLogEntry[];
+};
+
