@@ -2199,6 +2199,9 @@ button.danger:hover {
   .sidebar-collapse-btn {
     display: none;
   }
+  .room-section {
+    display: none;
+  }
   .folder-card {
     display: none;
   }
@@ -3157,6 +3160,123 @@ button.danger {
 
 button.danger:hover:not(:disabled) {
   background: rgba(180,60,60,0.25);
+}
+
+.room-game-full {
+  position: relative;
+  height: 100%;
+}
+
+.opp-float-card {
+  z-index: 200;
+  width: 240px;
+  background: #1a1c1f;
+  border: 1px solid rgba(255,248,232,0.12);
+  border-radius: 10px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: grab;
+  user-select: none;
+}
+
+.opp-float-card.collapsed {
+  width: auto;
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+.opp-float-ball {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(80,120,180,0.25);
+  border: 2px solid rgba(122,171,204,0.5);
+  color: #7aabcc;
+  font-size: 18px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  position: relative;
+  transition: background 150ms;
+}
+
+.opp-float-ball:hover {
+  background: rgba(80,120,180,0.4);
+}
+
+.opp-ball-dot {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid #1a1c1f;
+}
+
+.opp-ball-dot.alive { background: #5fba7d; }
+.opp-ball-dot.dead  { background: #888; }
+
+.opp-float-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.opp-float-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #7aabcc;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.opp-float-collapse {
+  background: none;
+  border: none;
+  color: #7c6b51;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 2px 4px;
+  line-height: 1;
+  border-radius: 3px;
+  transition: color 150ms;
+}
+
+.opp-float-collapse:hover {
+  color: #d9cdae;
+}
+
+.opp-float-year {
+  font-size: 12px;
+  color: #b0a898;
+}
+
+.opp-float-event p {
+  font-size: 12px;
+  color: #c8bba4;
+  line-height: 1.55;
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.opp-float-waiting {
+  font-size: 12px;
+  color: #7c6b51;
+  text-align: center;
+  padding: 8px 0;
 }
 
 .room-game {

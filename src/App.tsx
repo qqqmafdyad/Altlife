@@ -2181,41 +2181,80 @@ function RoomGamePanel({ room, user, mySnapshot, opponentSnapshot, busy, onChoic
     public_state: opponentMember.public_state ?? {}
   } : null);
 
+  const [collapsed, setCollapsed] = useState(false);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const dragging = useRef(false);
+  const dragOffset = useRef({ x: 0, y: 0 });
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  function onMouseDown(e: React.MouseEvent) {
+    if ((e.target as HTMLElement).closest('button')) return;
+    dragging.current = true;
+    const rect = cardRef.current!.getBoundingClientRect();
+    dragOffset.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    e.preventDefault();
+  }
+
+  useEffect(() => {
+    function onMouseMove(e: MouseEvent) {
+      if (!dragging.current) return;
+      setPos({ x: e.clientX - dragOffset.current.x, y: e.clientY - dragOffset.current.y });
+    }
+    function onMouseUp() { dragging.current = false; }
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => { window.removeEventListener('mousemove', onMouseMove); window.removeEventListener('mouseup', onMouseUp); };
+  }, []);
+
+  const cardStyle: CSSProperties = pos
+    ? { position: 'fixed', left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' }
+    : { position: 'fixed', right: 20, top: 72 };
+
+  const opponentName = opponentMember?.character_name ?? opponentMember?.username ?? '?';
+
   return (
-    <div className="room-game">
-      <div className="room-my-side">
-        <div className="room-side-header"><span className="room-side-label my">我的人生</span></div>
-        {mySnapshot?.current_turn
-          ? <AnnualChoice turn={mySnapshot.current_turn} life={mySnapshot.life} busy={busy} transition={transition} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} onChoice={onChoice} onParseCustom={async () => ({ accepted: false, reason: '', choice: null })} onCustomCommit={onCustomCommit} onRename={async () => null} onTimeline={() => undefined} />
-          : <div className="room-side-empty">正在生成第一年...</div>
-        }
-      </div>
-      <div className="room-opponent-side">
-        <div className="room-side-header"><span className="room-side-label opponent">对手：{opponentMember?.character_name ?? opponentMember?.username ?? '?'}</span></div>
-        {opponentLife ? (
-          <div className="room-opponent-card paper">
-            <div className="room-opp-status">
-              <span>{opponentLife.current_year} 年 · {opponentLife.age} 岁</span>
-              <span className={`room-status-badge ${opponentLife.is_alive ? 'in_progress' : 'finished'}`}>{opponentLife.is_alive ? '进行中' : '已离世'}</span>
-            </div>
-            {opponentSnapshot?.current_turn && (
-              <div className="room-opp-event">
-                <strong>本年事件</strong>
-                <p>{opponentSnapshot.current_turn.personal_event}</p>
-              </div>
-            )}
-            <div className="opponent-state-bars">
-              {Object.entries(opponentLife.public_state).slice(0, 8).map(([key, value]) => (
-                <div key={key} className="opp-stat-row">
-                  <span>{attrLabels[key] ?? key}</span>
-                  <div className="opp-stat-bar"><div className="opp-stat-fill" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></div>
-                  <span>{value}</span>
-                </div>
-              ))}
-            </div>
-          </div>
+    <div className="room-game-full">
+      {mySnapshot?.current_turn
+        ? <AnnualChoice turn={mySnapshot.current_turn} life={mySnapshot.life} busy={busy} transition={transition} streamStatus={streamStatus} streamBuffer={streamBuffer} streamDiffusing={streamDiffusing} onChoice={onChoice} onParseCustom={async () => ({ accepted: false, reason: '', choice: null })} onCustomCommit={onCustomCommit} onRename={async () => null} onTimeline={() => undefined} />
+        : <div className="room-side-empty">正在生成第一年...</div>
+      }
+
+      {/* Floating opponent card */}
+      <div ref={cardRef} className={`opp-float-card${collapsed ? ' collapsed' : ''}`} style={cardStyle} onMouseDown={onMouseDown}>
+        {collapsed ? (
+          <button className="opp-float-ball" title={`对手：${opponentName}`} onClick={() => setCollapsed(false)}>
+            <span>{opponentName.slice(0, 1).toUpperCase()}</span>
+            {opponentLife && <span className={`opp-ball-dot ${opponentLife.is_alive ? 'alive' : 'dead'}`} />}
+          </button>
         ) : (
-          <div className="room-side-empty">等待对手生成第一年...</div>
+          <>
+            <div className="opp-float-header">
+              <span className="opp-float-name">{opponentName}</span>
+              {opponentLife && <span className={`room-status-badge ${opponentLife.is_alive ? 'in_progress' : 'finished'}`}>{opponentLife.is_alive ? '进行中' : '已离世'}</span>}
+              <button className="opp-float-collapse" onClick={() => setCollapsed(true)} title="收起">●</button>
+            </div>
+            {opponentLife ? (
+              <>
+                <div className="opp-float-year">{opponentLife.current_year} 年 · {opponentLife.age} 岁</div>
+                {opponentSnapshot?.current_turn && (
+                  <div className="opp-float-event">
+                    <p>{opponentSnapshot.current_turn.personal_event}</p>
+                  </div>
+                )}
+                <div className="opponent-state-bars">
+                  {Object.entries(opponentLife.public_state).slice(0, 5).map(([key, value]) => (
+                    <div key={key} className="opp-stat-row">
+                      <span>{attrLabels[key] ?? key}</span>
+                      <div className="opp-stat-bar"><div className="opp-stat-fill" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></div>
+                      <span>{value}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="opp-float-waiting">等待对手生成第一年...</div>
+            )}
+          </>
         )}
       </div>
     </div>
