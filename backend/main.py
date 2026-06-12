@@ -1270,10 +1270,11 @@ async def set_room_ready(room_id: str, body: RoomReadyPayload, user: dict = Depe
     members = store.get_room_members(room_id)
     if not any(m["user_id"] == user["id"] for m in members):
         raise HTTPException(status_code=403, detail="Not a member of this room")
-    store.set_room_member_ready(room_id, user["id"], None, body.character_name)
+    override_json = body.life_create_override.model_dump_json() if body.life_create_override else None
+    store.set_room_member_ready(room_id, user["id"], None, body.character_name, override_json)
     members = store.get_room_members(room_id)
     if len(members) == 2 and all(bool(m["is_ready"]) for m in members):
-        await _start_room(room, members, body)
+        await _start_room(room, members)
     updated = store.get_room(room_id)
     state = _build_room_state(updated)
     await _room_manager.broadcast(room_id, {"type": "room_update", "payload": state.model_dump()})
@@ -1285,14 +1286,22 @@ async def leave_room(room_id: str, user: dict = Depends(require_user)) -> dict:
     room = store.get_room(room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
-    store.set_room_status(room_id, "finished")
+    if room["status"] != "waiting":
+        # Game in progress or finished — close the whole room
+        store.set_room_status(room_id, "finished")
+    else:
+        # Still waiting — remove just this member so the room stays open
+        store.remove_room_member(room_id, user["id"])
+        remaining = store.get_room_members(room_id)
+        if not remaining:
+            store.set_room_status(room_id, "finished")
     updated = store.get_room(room_id)
     state = _build_room_state(updated)
     await _room_manager.broadcast(room_id, {"type": "room_update", "payload": state.model_dump()})
     return {"ok": True}
 
 
-async def _start_room(room: dict, members: list[dict], last_ready: RoomReadyPayload) -> None:
+async def _start_room(room: dict, members: list[dict]) -> None:
     room_id = room["id"]
     mode = room["mode"]
     base_life_create: LifeCreate | None = None
@@ -1306,15 +1315,26 @@ async def _start_room(room: dict, members: list[dict], last_ready: RoomReadyPayl
         user_data = store.get_user(m["user_id"])
         if not user_data:
             continue
-        # Build LifeCreate for this member
         character_name = m.get("character_name") or (user_data.get("username") or "玩家")
         if mode == "identical" and base_life_create:
             lc = base_life_create.model_copy(update={"name": character_name})
         elif mode == "same_world" and base_life_create:
-            # Use last_ready's override if available, otherwise fall back to base
-            if last_ready.life_create_override and m["user_id"] == members[-1]["user_id"]:
-                override = last_ready.life_create_override
-                lc = override.model_copy(update={"name": character_name})
+            # Each member may have submitted their own character override
+            member_override: LifeCreate | None = None
+            if m.get("life_create_override_json"):
+                try:
+                    member_override = LifeCreate.model_validate_json(m["life_create_override_json"])
+                except Exception:
+                    pass
+            if member_override:
+                # Keep shared world params (world_style, difficulty, birth_place, birth_year) from base
+                lc = member_override.model_copy(update={
+                    "name": character_name,
+                    "world_style": base_life_create.world_style,
+                    "difficulty": base_life_create.difficulty,
+                    "birth_place": base_life_create.birth_place,
+                    "birth_year": base_life_create.birth_year,
+                })
             else:
                 lc = base_life_create.model_copy(update={"name": character_name})
         else:
@@ -1375,7 +1395,9 @@ async def room_ws(
         await websocket.send_json({"type": "room_update", "payload": state.model_dump()})
         while True:
             try:
-                await websocket.receive_text()
+                await asyncio.wait_for(websocket.receive_text(), timeout=30)
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "ping"})
             except WebSocketDisconnect:
                 break
     finally:

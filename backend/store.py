@@ -186,6 +186,9 @@ def init_db() -> None:
             conn.execute("ALTER TABLE model_configs ADD COLUMN input_cost_per_million REAL NOT NULL DEFAULT 0")
         if "output_cost_per_million" not in model_config_columns:
             conn.execute("ALTER TABLE model_configs ADD COLUMN output_cost_per_million REAL NOT NULL DEFAULT 0")
+        room_member_columns = {row["name"] for row in conn.execute("PRAGMA table_info(room_members)").fetchall()}
+        if "life_create_override_json" not in room_member_columns:
+            conn.execute("ALTER TABLE room_members ADD COLUMN life_create_override_json TEXT")
         admin_count = conn.execute("SELECT COUNT(*) AS count FROM users WHERE is_admin = 1").fetchone()["count"]
         if admin_count == 0:
             first_user = conn.execute("SELECT id FROM users ORDER BY created_at ASC LIMIT 1").fetchone()
@@ -1070,7 +1073,7 @@ def get_room_members(room_id: str) -> list[dict[str, Any]]:
         rows = conn.execute(
             """
             SELECT rm.room_id, rm.user_id, u.username, rm.life_id, rm.character_name,
-                   rm.is_ready, rm.joined_at
+                   rm.is_ready, rm.joined_at, rm.life_create_override_json
             FROM room_members rm
             JOIN users u ON u.id = rm.user_id
             WHERE rm.room_id = ?
@@ -1090,12 +1093,12 @@ def add_room_member(room_id: str, user_id: str, joined_at: str) -> None:
 
 
 def set_room_member_ready(
-    room_id: str, user_id: str, life_id: str | None, character_name: str | None
+    room_id: str, user_id: str, life_id: str | None, character_name: str | None, life_create_override_json: str | None = None
 ) -> None:
     with connect() as conn:
         conn.execute(
-            "UPDATE room_members SET is_ready = 1, life_id = ?, character_name = ? WHERE room_id = ? AND user_id = ?",
-            (life_id, character_name, room_id, user_id),
+            "UPDATE room_members SET is_ready = 1, life_id = ?, character_name = ?, life_create_override_json = ? WHERE room_id = ? AND user_id = ?",
+            (life_id, character_name, life_create_override_json, room_id, user_id),
         )
 
 
@@ -1110,6 +1113,19 @@ def set_room_member_life(room_id: str, user_id: str, life_id: str) -> None:
             "UPDATE room_members SET life_id = ? WHERE room_id = ? AND user_id = ?",
             (life_id, room_id, user_id),
         )
+
+
+def remove_room_member(room_id: str, user_id: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "DELETE FROM room_members WHERE room_id = ? AND user_id = ?",
+            (room_id, user_id),
+        )
+
+
+def reset_room_member_ready(room_id: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE room_members SET is_ready = 0 WHERE room_id = ?", (room_id,))
 
 
 def get_user_active_room(user_id: str) -> dict[str, Any] | None:

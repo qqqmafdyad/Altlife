@@ -2114,6 +2114,32 @@ function RoomCreatePanel({ busy, onCreate }: { busy: boolean; onCreate: (mode: '
 function RoomLobbyPanel({ room, user, busy, onReady, onLeave }: { room: RoomState; user: UserProfile; busy: boolean; onReady: (name: string, override?: LifeCreate) => void; onLeave: () => void }) {
   const [charName, setCharName] = useState(user.username);
   const [copied, setCopied] = useState(false);
+  const isSameWorld = room.mode === 'same_world';
+  const [charProfile, setCharProfile] = useState<LifeCreate>(() => ({
+    name: user.username,
+    birth_year: room.life_create_data?.birth_year ?? 2000,
+    birth_place: room.life_create_data?.birth_place ?? '未知',
+    gender: 'unspecified' as const,
+    family_structure: 'original' as const,
+    family_economy: 'ordinary' as const,
+    family_relationship: 'average' as const,
+    personality: ['普通'],
+    talents: ['无特别才能'],
+    weaknesses: ['无特别弱点'],
+    world_style: room.life_create_data?.world_style ?? 'realistic',
+    difficulty: room.life_create_data?.difficulty ?? 'normal',
+  }));
+  function setP<K extends keyof LifeCreate>(key: K, value: LifeCreate[K]) {
+    setCharProfile((prev) => ({ ...prev, [key]: value }));
+  }
+  function toggleP(key: 'personality' | 'talents' | 'weaknesses', value: string) {
+    setCharProfile((prev) => {
+      const exists = prev[key].includes(value);
+      const next = exists ? prev[key].filter((item) => item !== value) : [...prev[key], value].slice(0, 4);
+      return { ...prev, [key]: next.length ? next : [value] };
+    });
+  }
+
   const inviteUrl = `${window.location.origin}?room=${room.invite_token}`;
   const myMember = room.members.find((m) => m.user_id === user.id);
   const opponent = room.members.find((m) => m.user_id !== user.id);
@@ -2124,6 +2150,14 @@ function RoomLobbyPanel({ room, user, busy, onReady, onLeave }: { room: RoomStat
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     });
+  }
+
+  function handleReady() {
+    if (isSameWorld) {
+      onReady(charProfile.name.trim() || charName.trim(), { ...charProfile, name: charProfile.name.trim() || charName.trim() });
+    } else {
+      onReady(charName.trim());
+    }
   }
 
   return (
@@ -2157,10 +2191,24 @@ function RoomLobbyPanel({ room, user, busy, onReady, onLeave }: { room: RoomStat
             )}
           </div>
         </div>
-        {!isReady && (
+        {!isReady && !isSameWorld && (
           <div className="room-ready-form">
             <label>角色姓名<input value={charName} onChange={(e) => setCharName(e.target.value)} maxLength={32} /></label>
-            <button className="primary" disabled={busy || !charName.trim()} onClick={() => onReady(charName.trim())}>准备就绪</button>
+            <button className="primary" disabled={busy || !charName.trim()} onClick={handleReady}>准备就绪</button>
+          </div>
+        )}
+        {!isReady && isSameWorld && (
+          <div className="room-ready-form same-world-form">
+            <p className="room-world-hint">世界设定由房主确定，请设计你自己的角色：</p>
+            <label>角色姓名<input value={charProfile.name} onChange={(e) => setP('name', e.target.value)} maxLength={32} /></label>
+            <Select label="性别" value={charProfile.gender} onChange={(v) => setP('gender', v as LifeCreate['gender'])} options={[['unspecified', '不预设'], ['female', '女性'], ['male', '男性'], ['nonbinary', '非二元'], ['fluid', '流动']]} />
+            <Select label="家庭结构" value={charProfile.family_structure} onChange={(v) => setP('family_structure', v as LifeCreate['family_structure'])} options={[['original', '原生家庭'], ['single_father', '单父'], ['single_mother', '单母'], ['father_stepmother', '父亲+继母'], ['mother_stepfather', '母亲+继父'], ['two_fathers', '双父'], ['two_mothers', '双母'], ['orphan', '孤儿'], ['guardians', '监护人']]} />
+            <Select label="家庭经济" value={charProfile.family_economy} onChange={(v) => setP('family_economy', v as LifeCreate['family_economy'])} options={[['poor', '贫困'], ['ordinary', '普通'], ['comfortable', '富裕'], ['wealthy', '非常富裕']]} />
+            <Select label="家庭关系" value={charProfile.family_relationship} onChange={(v) => setP('family_relationship', v as LifeCreate['family_relationship'])} options={[['distant', '疏远'], ['average', '一般'], ['warm', '和谐'], ['tense', '紧张']]} />
+            <ChipGroup title="初始性格" values={chips.personality} selected={charProfile.personality} onToggle={(v) => toggleP('personality', v)} />
+            <ChipGroup title="天赋" values={chips.talents} selected={charProfile.talents} onToggle={(v) => toggleP('talents', v)} />
+            <ChipGroup title="弱点" values={chips.weaknesses} selected={charProfile.weaknesses} onToggle={(v) => toggleP('weaknesses', v)} />
+            <button className="primary wide" disabled={busy || !charProfile.name.trim()} onClick={handleReady}>准备就绪</button>
           </div>
         )}
         {isReady && <p className="room-waiting-text">已准备就绪，等待对手...</p>}

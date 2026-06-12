@@ -3144,6 +3144,20 @@ button.danger:hover {
   gap: 10px;
 }
 
+.room-world-hint {
+  font-size: 12px;
+  color: #8a9bcc;
+  margin: 0;
+  padding: 6px 10px;
+  background: rgba(80,120,180,0.1);
+  border-left: 2px solid rgba(80,120,180,0.4);
+  border-radius: 3px;
+}
+
+.same-world-form {
+  padding-top: 4px;
+}
+
 .room-ready-form label {
   display: flex;
   flex-direction: column;
