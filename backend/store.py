@@ -627,6 +627,7 @@ def _delete_life_impl(life_id: str, conn: sqlite3.Connection) -> bool:
     conn.execute("DELETE FROM reports WHERE life_id = ?", (life_id,))
     conn.execute("DELETE FROM future_letters WHERE life_id = ?", (life_id,))
     conn.execute("DELETE FROM life_shares WHERE life_id = ?", (life_id,))
+    conn.execute("UPDATE room_members SET life_id = NULL WHERE life_id = ?", (life_id,))
     conn.execute("DELETE FROM lives WHERE id = ?", (life_id,))
     return True
 
