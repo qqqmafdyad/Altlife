@@ -215,6 +215,7 @@ function App() {
   const [adminSettings, setAdminSettings] = useState<SiteSettings | null>(null);
   const [loginPromptOpen, setLoginPromptOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeRoom, setActiveRoom] = useState<RoomState | null>(null);
   const [roomOpponentSnapshot, setRoomOpponentSnapshot] = useState<PublicLifeSnapshot | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -269,6 +270,13 @@ function App() {
     setStreamDiffusing(false);
   }
 
+  const activeRoomIdRef = useRef<string | null>(null);
+  const activeRoomStatusRef = useRef<string | null>(null);
+  const sessionTokenRef = useRef<string | null>(null);
+  activeRoomIdRef.current = activeRoom?.id ?? null;
+  activeRoomStatusRef.current = activeRoom?.status ?? null;
+  sessionTokenRef.current = sessionToken;
+
   useEffect(() => {
     if (!activeRoom || activeRoom.status === 'finished') {
       if (roomWsRef.current) {
@@ -277,23 +285,48 @@ function App() {
       }
       return;
     }
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const host = window.location.host;
-    const tokenParam = sessionToken ? `?token=${encodeURIComponent(sessionToken)}` : '';
-    const wsUrl = `${proto}://${host}/api/rooms/${activeRoom.id}/ws${tokenParam}`;
-    const ws = new WebSocket(wsUrl);
-    roomWsRef.current = ws;
-    ws.onmessage = (e) => {
-      try {
-        const evt = JSON.parse(e.data as string);
-        if (evt.type === 'room_update') setActiveRoom(evt.payload as RoomState);
-        if (evt.type === 'opponent_turn') setRoomOpponentSnapshot(evt.payload as PublicLifeSnapshot);
-      } catch { /* ignore */ }
-    };
-    ws.onclose = () => { roomWsRef.current = null; };
+    let destroyed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function connect() {
+      if (destroyed) return;
+      const roomId = activeRoomIdRef.current;
+      const status = activeRoomStatusRef.current;
+      const token = sessionTokenRef.current;
+      if (!roomId || status === 'finished') return;
+      const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+      const host = window.location.host;
+      const tokenParam = token ? `?token=${encodeURIComponent(token)}` : '';
+      const wsUrl = `${proto}://${host}/api/rooms/${roomId}/ws${tokenParam}`;
+      const ws = new WebSocket(wsUrl);
+      roomWsRef.current = ws;
+      ws.onmessage = (e) => {
+        try {
+          const evt = JSON.parse(e.data as string);
+          if (evt.type === 'room_update') setActiveRoom(evt.payload as RoomState);
+          if (evt.type === 'opponent_turn') setRoomOpponentSnapshot(evt.payload as PublicLifeSnapshot);
+        } catch { /* ignore */ }
+      };
+      ws.onclose = () => {
+        roomWsRef.current = null;
+        if (!destroyed && activeRoomStatusRef.current !== 'finished') {
+          // Reconnect and refresh state so we don't miss broadcasts that arrived while disconnected
+          reconnectTimer = setTimeout(() => {
+            getRoom(activeRoomIdRef.current!).then(r => setActiveRoom(r)).catch(() => {});
+            connect();
+          }, 2000);
+        }
+      };
+    }
+
+    connect();
     return () => {
-      ws.close();
-      roomWsRef.current = null;
+      destroyed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (roomWsRef.current) {
+        roomWsRef.current.close();
+        roomWsRef.current = null;
+      }
     };
   }, [activeRoom?.id, activeRoom?.status, sessionToken]);
 
@@ -735,7 +768,7 @@ function App() {
     '--choice-dossier-x': `${(ghostTarget?.left ?? 0) + (ghostTarget?.width ?? ghostWidth) / 2 - ghostWidth / 2}px`,
     '--choice-dossier-y': `${(ghostTarget?.top ?? 0) + (ghostTarget?.height ?? ghostHeight) / 2 - ghostHeight / 2}px`
   } as CSSProperties : undefined;
-  const shellClassName = choiceTransition ? `shell choice-transition-${choiceTransition.phase}` : 'shell';
+  const shellClassName = choiceTransition ? `shell choice-transition-${choiceTransition.phase}` : sidebarCollapsed ? 'shell sidebar-collapsed' : 'shell';
 
   if (shareToken) {
     return (
@@ -786,6 +819,9 @@ function App() {
             <span>{user ? '游客模式' : '每一次选择，都会杀死一些你。'}</span>
           )}
         </div>
+        <button className="sidebar-collapse-btn" title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} onClick={() => setSidebarCollapsed(c => !c)}>
+          {sidebarCollapsed ? <ChevronRight size={16} /> : <ChevronRight size={16} style={{ transform: 'rotate(180deg)' }} />}
+        </button>
         <nav>
           <NavButton number="01" active={view === 'create'} disabled={!user} onClick={() => setView('create')}>创建人生</NavButton>
           <NavButton number="02" active={view === 'year'} disabled={navDisabled} onClick={() => setView('year')}>年度选择</NavButton>

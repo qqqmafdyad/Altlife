@@ -62,6 +62,11 @@ button.ghost {
   grid-template-columns: 280px minmax(0, 1fr);
   min-height: 100vh;
   background: radial-gradient(circle at 80% 0%, rgba(216, 197, 153, 0.08), transparent 28%), #111315;
+  transition: grid-template-columns 220ms ease;
+}
+
+.shell.sidebar-collapsed {
+  grid-template-columns: 48px minmax(0, 1fr);
 }
 
 .sidebar {
@@ -71,6 +76,7 @@ button.ghost {
   height: 100vh;
   min-height: 100vh;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 26px 22px;
   color: #f2ead8;
   background: #111315;
@@ -78,7 +84,47 @@ button.ghost {
   display: flex;
   flex-direction: column;
   gap: 28px;
+  transition: padding 220ms ease;
 }
+
+.sidebar-collapsed .sidebar {
+  padding: 16px 8px;
+  align-items: center;
+  gap: 16px;
+  overflow: hidden;
+}
+
+.sidebar-collapsed .sidebar .brand,
+.sidebar-collapsed .sidebar nav,
+.sidebar-collapsed .sidebar .room-section,
+.sidebar-collapsed .sidebar .folder-card {
+  display: none;
+}
+
+.sidebar-collapse-btn {
+  position: absolute;
+  top: 14px;
+  right: -13px;
+  z-index: 10;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 248, 232, 0.18);
+  background: #1a1c1f;
+  color: #d9cdae;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 150ms, color 150ms;
+}
+
+.sidebar-collapse-btn:hover {
+  background: rgba(255, 248, 232, 0.1);
+  color: #f2ead8;
+}
+
 
 .brand h1 {
   font-size: 38px;
@@ -2149,6 +2195,9 @@ button.danger:hover {
     height: auto;
     min-height: auto;
     overflow: visible;
+  }
+  .sidebar-collapse-btn {
+    display: none;
   }
   .folder-card {
     display: none;
